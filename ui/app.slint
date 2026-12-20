@@ -1,0 +1,710 @@
+import { Button, CheckBox, LineEdit, Palette, ScrollView } from "std-widgets.slint";
+
+component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <length> icon-size: 14px;
+    in property <brush> icon-color: Palette.foreground.transparentize(0.15);
+    in property <bool> danger: false;
+    in property <bool> plain: false;
+    callback clicked();
+
+    width: 20px;
+    height: 20px;
+    border-radius: 4px;
+    background: root.plain
+        ? transparent
+        : (touch.pressed
+            ? Palette.foreground.transparentize(0.82)
+            : (touch.has-hover ? Palette.foreground.transparentize(0.9) : transparent));
+
+    Image {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: root.icon-size;
+        height: root.icon-size;
+        source: root.icon;
+        colorize: root.danger && (touch.has-hover || touch.pressed) ? #ff3b30 : root.icon-color;
+        opacity: touch.pressed ? 0.55 : (touch.has-hover ? 0.78 : 1.0);
+    }
+
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+// 设置页里的超链接：强调色文字 + 手型光标；hover 不加背景，宽度只比文本略宽。
+component SettingsLink inherits Rectangle {
+    in property <string> label;
+    callback clicked();
+    height: 16px;
+    border-radius: 3px;
+    width: link_text.preferred-width + 4px;
+
+    link_text := Text {
+        x: 2px;
+        y: 0;
+        height: parent.height;
+        text: root.label;
+        color: Palette.accent-background;
+        font-size: 10px;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// 自绘文本编辑框：背景不随焦点变化（颜色完全由外层的文本框/按钮条统一提供）
+component FlatTextEdit inherits Rectangle {
+    in-out property <string> text;
+    in property <TextWrap> wrap: word-wrap;
+    in property <string> placeholder: "";
+    in property <bool> read_only: false;
+    in property <length> font_size: 12px;
+    in property <length> pad: 12px;
+    out property <length> visible-width <=> scroll_view.visible-width;
+    out property <length> visible-height <=> scroll_view.visible-height;
+    in-out property <length> content-x <=> scroll_view.content-x;
+    in-out property <length> content-y <=> scroll_view.content-y;
+    in-out property <length> content-width <=> scroll_view.content-width;
+    in-out property <length> content-height <=> scroll_view.content-height;
+
+    background: transparent;
+    clip: true;
+    forward-focus: text_input;
+
+    ContextMenuArea {
+        enabled: true;
+        Menu {
+            MenuItem {
+                title: "撤销";
+                enabled: !root.read_only;
+                activated => { text_input.undo(); }
+            }
+            MenuItem {
+                title: "重做";
+                enabled: !root.read_only;
+                activated => { text_input.redo(); }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: "剪切";
+                enabled: text_input.has-selection && !root.read_only;
+                activated => { text_input.cut(); }
+            }
+            MenuItem {
+                title: "复制";
+                enabled: text_input.has-selection;
+                activated => { text_input.copy(); }
+            }
+            MenuItem {
+                title: "粘贴";
+                enabled: !root.read_only;
+                activated => { text_input.paste(); }
+            }
+            MenuItem {
+                title: "全选";
+                enabled: !root.text.is-empty;
+                activated => { text_input.select-all(); }
+            }
+        }
+
+        scroll_view := ScrollView {
+            x: root.pad;
+            y: root.pad;
+            width: parent.width - 2 * root.pad;
+            height: parent.height - 2 * root.pad;
+            content-width: root.wrap == TextWrap.no-wrap ? max(self.visible-width, text_input.preferred-width) : self.visible-width;
+            content-height: max(self.visible-height, text_input.preferred-height);
+
+            text_input := TextInput {
+                single-line: false;
+                wrap: root.wrap;
+                text <=> root.text;
+                font-size: root.font_size;
+                color: Palette.foreground;
+                selection-background-color: Palette.selection-background;
+                selection-foreground-color: Palette.selection-foreground;
+                page-height: scroll_view.visible-height;
+                read-only: root.read_only;
+                accessible-role: none;
+
+                cursor-position-changed(cpos) => {
+                    if (cpos.x + root.content-x < 0px) {
+                        root.content-x = min(0px, max(parent.visible-width - self.width, -cpos.x));
+                    } else if (cpos.x + root.content-x > parent.visible-width) {
+                        root.content-x = min(0px, max(parent.visible-width - self.width, parent.visible-width - cpos.x));
+                    }
+                    if (cpos.y + root.content-y < 0px) {
+                        root.content-y = min(0px, parent.visible-height - cpos.y - 20px, max(parent.visible-height - self.height, -cpos.y));
+                    } else if (cpos.y + root.content-y > parent.visible-height - 20px) {
+                        root.content-y = min(0px, max(parent.visible-height - self.height, parent.visible-height - cpos.y - 20px));
+                    }
+                }
+            }
+        }
+
+        Text {
+            x: scroll_view.x;
+            y: scroll_view.y;
+            width: scroll_view.width;
+            text: (root.text == "" && text_input.preedit-text == "") ? root.placeholder : "";
+            font-size: root.font_size;
+            color: Palette.foreground.transparentize(0.55);
+            overflow: elide;
+            accessible-role: none;
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "HyWoA";
+    icon: @image-url("logo.png");
+    width: 300px;
+    height: 392px;
+    background: Palette.background;
+    no-frame: true;
+    default-font-family: "Microsoft YaHei UI";
+    default-font-size: 13px;
+
+    in-out property <bool> pinned: false;
+    in-out property <bool> wrap_enabled: true;
+    in-out property <bool> auto_copy: true;
+    in-out property <bool> show_settings: false;
+    in-out property <bool> local_busy: false;
+    in-out property <bool> cloud_busy: false;
+    in-out property <string> selected_text: "";
+    in-out property <string> local_text: "";
+    in-out property <string> local_speed: "";
+    in-out property <string> cloud_text: "";
+    in-out property <string> status: "就绪";
+    in-out property <string> hotkey_text: "Alt+F";
+    in-out property <string> local_model_label: "未找到模型";
+    in-out property <string> local_model_info: "未找到本地模型";
+    in-out property <string> edit_hotkey: "";
+    in-out property <string> edit_deepseek_key: "";
+    in-out property <string> edit_deepseek_model: "";
+    in-out property <bool> edit_wrap: true;
+    in-out property <bool> edit_auto_copy: true;
+    in-out property <length> local_scroll_y: 0px;
+    out property <length> local_content_h: local_edit.content-height;
+    out property <length> local_visible_h: local_edit.visible-height;
+    in-out property <bool> local_streaming: false;
+    in-out property <bool> dark_theme: false;
+    in-out property <bool> edit_follow_system: true;
+    in-out property <bool> edit_hide_on_click: false;
+    in-out property <bool> edit_debug: false;
+
+    callback drag_start();
+    callback drag_move();
+    callback drag_end();
+    callback toggle_pin();
+    callback close_clicked();
+    callback copy_local();
+    callback copy_cloud();
+    callback cloud_translate();
+    callback translate_manual();
+    callback open_settings();
+    callback close_settings();
+    callback save_settings();
+    callback cancel_settings();
+    callback quit_app();
+    callback toggle_theme();
+    callback open_model_link();
+    callback open_model_folder();
+
+    // 用定时器同步 Palette 颜色方案，避免重复写入。
+    property <int> applied_theme: -1;
+    Timer {
+        interval: 100ms;
+        running: true;
+        triggered => {
+            if root.applied_theme != (root.dark_theme ? 1 : 0) {
+                root.applied_theme = root.dark_theme ? 1 : 0;
+                Palette.color-scheme = root.dark_theme ? ColorScheme.dark : ColorScheme.light;
+            }
+        }
+    }
+
+    VerticalLayout {
+        // ---- 标题栏 ----
+        Rectangle {
+            height: 30px;
+            background: Palette.background;
+
+            TouchArea {
+                x: 0;
+                y: 0;
+                width: 100%;
+                height: 100%;
+                pointer-event(ev) => {
+                    if (ev.kind == PointerEventKind.down) {
+                        root.drag_start();
+                    } else if (ev.kind == PointerEventKind.move) {
+                        root.drag_move();
+                    } else if (ev.kind == PointerEventKind.up) {
+                        root.drag_end();
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 4px;
+                padding-top: 3px;
+                padding-bottom: 3px;
+                spacing: 4px;
+
+                VerticalLayout {
+                    width: 14px;
+                    alignment: center;
+                    Image {
+                        width: 14px;
+                        height: 14px;
+                        source: @image-url("logo.png");
+                    }
+                }
+                Text {
+                    text: "HyWoA";
+                    color: Palette.foreground;
+                    font-size: 14px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                IconButton {
+                    width: 24px;
+                    height: 24px;
+                    icon-size: 16px;
+                    icon: root.dark_theme ? @image-url("icons/sun.svg") : @image-url("icons/moon.svg");
+                    clicked => { root.toggle_theme(); }
+                }
+                IconButton {
+                    width: 24px;
+                    height: 24px;
+                    icon-size: 16px;
+                    icon: @image-url("icons/settings.svg");
+                    clicked => { root.open_settings(); }
+                }
+                IconButton {
+                    width: 24px;
+                    height: 24px;
+                    icon-size: 16px;
+                    icon: @image-url("icons/pin.svg");
+                    icon-color: root.pinned ? Palette.accent-background : Palette.foreground.transparentize(0.2);
+                    clicked => { root.toggle_pin(); }
+                }
+                IconButton {
+                    width: 24px;
+                    height: 24px;
+                    icon-size: 16px;
+                    icon: @image-url("icons/close.svg");
+                    danger: true;
+                    clicked => { root.close_clicked(); }
+                }
+            }
+        }
+
+        // ---- 主体 ----
+        VerticalLayout {
+            padding: 8px;
+            spacing: 6px;
+            vertical-stretch: 1;
+
+            HorizontalLayout {
+                spacing: 4px;
+                VerticalLayout {
+                    width: 3px;
+                    alignment: center;
+                    Rectangle {
+                        width: 3px;
+                        height: 10px;
+                        border-radius: 2px;
+                        background: Palette.accent-background;
+                    }
+                }
+                Text {
+                    text: "原文";
+                    color: Palette.foreground.transparentize(0.5);
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+
+            Rectangle {
+                height: 68px;
+                border-radius: 8px;
+                clip: true;
+                background: root.dark_theme ? #363636 : #FEFEFE;
+                border-width: 1px;
+                border-color: Palette.foreground.transparentize(0.88);
+                FlatTextEdit {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: parent.height - 12px;
+                    text <=> root.selected_text;
+                    wrap: word-wrap;
+                    placeholder: "按 " + root.hotkey_text + " 翻译选中文字";
+                }
+                Rectangle {
+                    x: 0;
+                    y: parent.height - 24px;
+                    width: 100%;
+                    height: 24px;
+                    background: root.dark_theme ? #363636 : #FEFEFE;
+                    IconButton {
+                        icon: @image-url("icons/translate.svg");
+                        icon-color: Palette.accent-background;
+                        icon-size: 16px;
+                        x: parent.width - self.width - 4px;
+                        y: 2px;
+                        clicked => { root.translate_manual(); }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 4px;
+                VerticalLayout {
+                    width: 3px;
+                    alignment: center;
+                    Rectangle {
+                        width: 3px;
+                        height: 10px;
+                        border-radius: 2px;
+                        background: Palette.accent-background;
+                    }
+                }
+                Text {
+                    text: "本地翻译 · " + root.local_model_label + " (NPU)";
+                    color: Palette.foreground.transparentize(0.5);
+                    font-size: 11px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                Text {
+                    visible: root.local_busy;
+                    text: "翻译中…";
+                    color: Palette.accent-background;
+                    font-size: 10px;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+
+            Rectangle {
+                height: 116px;
+                vertical-stretch: 1;
+                border-radius: 8px;
+                clip: true;
+                background: root.dark_theme ? #363636 : #FEFEFE;
+                border-width: 1px;
+                border-color: Palette.foreground.transparentize(0.88);
+                local_edit := FlatTextEdit {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: parent.height - 12px;
+                    text <=> root.local_text;
+                    wrap: root.wrap_enabled ? word-wrap : no-wrap;
+                    content-y <=> root.local_scroll_y;
+                    placeholder: "本地翻译结果（可编辑）";
+                }
+                // 流式期间使用只读视图，自动跟随到底部。
+                if root.local_streaming : Rectangle {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: parent.height - 12px;
+                    background: root.dark_theme ? #363636 : #FEFEFE;
+                    stream_scroll := ScrollView {
+                        x: 12px;
+                        y: 12px;
+                        width: parent.width - 24px;
+                        height: parent.height - 24px;
+                        content-width: self.visible-width;
+                        content-height: max(self.visible-height, stream_text.preferred-height);
+                        content-y: min(0px, self.visible-height - self.content-height);
+                        stream_text := Text {
+                            width: stream_scroll.visible-width;
+                            text: root.local_text;
+                            wrap: word-wrap;
+                            font-size: 12px;
+                            color: Palette.foreground;
+                        }
+                    }
+                }
+                Rectangle {
+                    x: 0;
+                    y: parent.height - 24px;
+                    width: 100%;
+                    height: 24px;
+                    background: root.dark_theme ? #363636 : #FEFEFE;
+                    IconButton {
+                        icon: @image-url("icons/copy.svg");
+                        icon-size: 16px;
+                        x: 4px;
+                        y: 2px;
+                        clicked => { root.copy_local(); }
+                    }
+                    Text {
+                        visible: root.local_speed != "";
+                        x: parent.width - self.width - 8px;
+                        y: 0;
+                        height: parent.height;
+                        text: root.local_speed;
+                        color: Palette.foreground.transparentize(0.55);
+                        font-size: 10px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 4px;
+                VerticalLayout {
+                    width: 3px;
+                    alignment: center;
+                    Rectangle {
+                        width: 3px;
+                        height: 10px;
+                        border-radius: 2px;
+                        background: Palette.accent-background;
+                    }
+                }
+                Text {
+                    text: "云端翻译 · DeepSeek";
+                    color: Palette.foreground.transparentize(0.5);
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+                Text {
+                    visible: root.cloud_busy;
+                    text: "翻译中…";
+                    color: Palette.accent-background;
+                    font-size: 10px;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+
+            Rectangle {
+                height: 68px;
+                border-radius: 8px;
+                clip: true;
+                background: root.dark_theme ? #363636 : #FEFEFE;
+                border-width: 1px;
+                border-color: Palette.foreground.transparentize(0.88);
+                FlatTextEdit {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: parent.height - 12px;
+                    text <=> root.cloud_text;
+                    wrap: word-wrap;
+                    placeholder: "云端翻译结果（可编辑）";
+                }
+                Rectangle {
+                    x: 0;
+                    y: parent.height - 24px;
+                    width: 100%;
+                    height: 24px;
+                    background: root.dark_theme ? #363636 : #FEFEFE;
+                    IconButton {
+                        icon: @image-url("icons/copy.svg");
+                        icon-size: 16px;
+                        x: 4px;
+                        y: 2px;
+                        clicked => { root.copy_cloud(); }
+                    }
+                    IconButton {
+                        icon: @image-url("icons/translate.svg");
+                        icon-color: Palette.accent-background;
+                        icon-size: 16px;
+                        x: parent.width - self.width - 4px;
+                        y: 2px;
+                        clicked => { root.cloud_translate(); }
+                    }
+                }
+            }
+
+            Text {
+                text: root.status;
+                color: Palette.foreground.transparentize(0.55);
+                font-size: 10px;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    // ---- 设置浮层 ----
+    if root.show_settings : Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        background: #00000033;
+
+        TouchArea {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
+            clicked => { root.cancel_settings(); }
+        }
+
+        Rectangle {
+            x: (root.width - 280px) / 2;
+            y: (root.height - 352px) / 2;
+            width: 280px;
+            height: 352px;
+            background: Palette.background;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: Palette.border;
+
+            VerticalLayout {
+                padding: 10px;
+                spacing: 2px;
+
+                Text {
+                    text: "设置";
+                    color: Palette.foreground;
+                    font-size: 13px;
+                    font-weight: 600;
+                }
+                Text {
+                    text: "快捷键（当前：" + root.hotkey_text + "）";
+                    color: Palette.foreground.transparentize(0.5);
+                    font-size: 10px;
+                }
+                LineEdit {
+                    text <=> root.edit_hotkey;
+                }
+                Text {
+                    text: "DeepSeek API Key";
+                    color: Palette.foreground.transparentize(0.5);
+                    font-size: 10px;
+                }
+                LineEdit {
+                    text <=> root.edit_deepseek_key;
+                    input-type: InputType.password;
+                }
+                Text {
+                    text: "DeepSeek 模型（deepseek-flash / deepseek-v4-pro）";
+                    color: Palette.foreground.transparentize(0.5);
+                    font-size: 10px;
+                    overflow: elide;
+                }
+                LineEdit {
+                    text <=> root.edit_deepseek_model;
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    CheckBox {
+                        text: "自动换行";
+                        checked <=> root.edit_wrap;
+                    }
+                    CheckBox {
+                        text: "译后自动复制";
+                        checked <=> root.edit_auto_copy;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    CheckBox {
+                        text: "跟随系统主题";
+                        checked <=> root.edit_follow_system;
+                    }
+                    CheckBox {
+                        text: "点击外部隐藏";
+                        checked <=> root.edit_hide_on_click;
+                    }
+                }
+                CheckBox {
+                    text: "DEBUG 模式（记录日志）";
+                    checked <=> root.edit_debug;
+                }
+                Text {
+                    text: "本地模型：" + root.local_model_info;
+                    color: Palette.foreground.transparentize(0.5);
+                    font-size: 10px;
+                    overflow: elide;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    SettingsLink {
+                        label: "下载 Hy-MT3 GGUF";
+                        clicked => { root.open_model_link(); }
+                    }
+                    SettingsLink {
+                        label: "打开模型文件夹";
+                        clicked => { root.open_model_folder(); }
+                    }
+                }
+                Text {
+                    text: "下载 GGUF 后放进模型文件夹；文件名不限。Q4_K_M 更快，Q8_0 更准。";
+                    color: Palette.foreground.transparentize(0.5);
+                    font-size: 10px;
+                    wrap: word-wrap;
+                }
+                Rectangle { vertical-stretch: 1; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Button {
+                        text: "退出程序";
+                        clicked => { root.quit_app(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Button {
+                        text: "取消";
+                        clicked => { root.cancel_settings(); }
+                    }
+                    Button {
+                        text: "保存";
+                        primary: true;
+                        clicked => { root.save_settings(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---- 托盘图标 ----
+export component TrayIcon inherits SystemTrayIcon {
+    icon: @image-url("logo.png");
+    tooltip: "HyWoA 翻译";
+    title: "HyWoA";
+    in-out property <string> hotkey_text: "Alt+F";
+
+    callback quit();
+    callback show_window();
+
+    clicked => { root.show_window(); }
+
+    Menu {
+        MenuItem {
+            title: "显示窗口";
+            activated => { show_window(); }
+        }
+        MenuItem {
+            title: "快捷键 " + root.hotkey_text;
+            enabled: false;
+        }
+        MenuItem {
+            title: "退出";
+            activated => { quit(); }
+        }
+    }
+}
+
+
+
