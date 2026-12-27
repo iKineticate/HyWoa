@@ -22,6 +22,7 @@ HyWoA 是一款 Windows 11 ARM64 划词翻译工具。在任意程序里选中�
 
 - **本地 NPU 翻译**：Hy-MT3 GGUF 模型在 Hexagon NPU 上运行，不需要联网，也不用安装 GenieX。
 - **选中即译**：全局热键默认 `Alt+F`，可在设置中修改。
+- **拖拽文本即译**：把其他程序中选中的文字直接拖进主窗口，会替换原文框内容并自动开始本地翻译。
 - **云端翻译可选**：在设置里填 DeepSeek API Key 即可使用。
 - **桌面体验**：托盘、置顶、自动换行、译后自动复制、浅/深色主题、点击窗口外隐藏。
 
@@ -47,8 +48,10 @@ HyWoA 是一款 Windows 11 ARM64 划词翻译工具。在任意程序里选中�
    - 模型不随仓库提供，也不提交到 Git。
 
 3. **运行**
-   - 双击 `hywoa.exe`。首次启动会请求管理员权限（用于读取其他程序中的选中文字），确认后程序驻留在托盘。
+   - 双击 `hywoa.exe`。默认以普通权限运行，不会弹出 UAC；程序启动后驻留在托盘。
    - 在任意程序中选中文字，按 `Alt+F`，翻译窗口会出现在鼠标旁并使用 NPU 本地翻译。
+   - 也可以把选中的一段文字直接拖进主窗口：原文框会被替换，并自动开始本地翻译。
+   - 如果要读取以管理员身份运行的程序中的选中文字，请右键 `hywoa.exe` 选择「以管理员身份运行」。注意：Windows 会禁止普通权限程序向管理员模式窗口拖放，因此管理员模式下拖拽只对同样以管理员身份运行的来源有效。
    - 左键点击托盘图标可以显示主窗口；在右上角「设置」里可以改热键、填 DeepSeek API Key、开启 DEBUG 等。
    - 托盘菜单可以显示窗口或退出程序。
 
@@ -87,7 +90,7 @@ HyWoA 是一款 Windows 11 ARM64 划词翻译工具。在任意程序里选中�
 - 直接 `cargo build --release` 只生成 `target\release\hywoa.exe`，不会更新 `target\release\hywoa\`。
 - 构建前先退出正在运行的程序，否则 exe/SDK 会被占用。
 - `cargo clean` 会删掉 `target` 里的模型，先备份。
-- release 版带管理员权限清单（启动会弹 UAC），debug 版不申请。
+- release 和 debug 默认都使用普通权限（asInvoker）；需要读取管理员权限程序的选中文字时，可右键以管理员身份运行。管理员模式下 Windows 的 UIPI 会限制从普通程序拖入文本。
 
 ### 放入模型
 
@@ -107,7 +110,7 @@ HyWoA 是一款 Windows 11 ARM64 划词翻译工具。在任意程序里选中�
 
 ```text
 src/        Rust 源码
-ui/         Slint 界面源码
+ui/         Slint 界面入口、主窗口、设置页、托盘与 components/ 控件
 assets/     软件图标、界面 SVG、README 截图、hywoa.manifest 与 hywoa.rc
 sdk/        运行时 SDK（geniex.dll + llama_cpp）
 build.ps1   构建并同步运行时目录
@@ -130,4 +133,3 @@ Slint、windows-rs、on-selected-text、arboard、ureq、serde，详见 `Cargo.t
 MIT — see [LICENSE](LICENSE). UI built with [Slint](https://slint.dev) under the Slint Royalty-free License.
 
 [![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)
-

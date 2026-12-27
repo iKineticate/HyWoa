@@ -4,6 +4,7 @@ slint::include_modules!();
 
 mod sdk;
 mod single_instance;
+mod text_drop;
 
 pub const APP_NAME: &str = "HyWoA";
 
@@ -384,6 +385,7 @@ enum UiEvent {
     SystemTheme(bool),
     ClickOutside,
     SelectedText(String),
+    DroppedText(String),
     LocalBusy(bool),
     LocalStream(String),
     LocalResult(Result<String, String>, f64),
@@ -1617,6 +1619,8 @@ fn main() -> Result<(), slint::PlatformError> {
         // 流式结束后先滚到底部，再切回可编辑视图，避免跳到顶部。
         let mut pending_scroll = false;
         let mut reveal_after_scroll = false;
+        let mut text_drop_registration: Option<text_drop::TextDropRegistration> = None;
+        let mut text_drop_attempted = false;
         move || {
             let scroll_this_tick = pending_scroll;
             pending_scroll = false;
@@ -1642,6 +1646,25 @@ fn main() -> Result<(), slint::PlatformError> {
                 let active = unsafe { IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() };
                 if ui.get_animation_enabled() != active {
                     ui.set_animation_enabled(active);
+                }
+            }
+            // Slint creates the winit window lazily after the event loop starts,
+            // so install the native text drop target on the first real HWND.
+            if text_drop_registration.is_none() && !text_drop_attempted {
+                if let Some(h) = hwnd {
+                    text_drop_attempted = true;
+                    match text_drop::register(h, tx.clone()) {
+                        Ok(registration) => {
+                            log_line(&format!(
+                                "native text drop target registered hwnd=0x{:x}",
+                                h.0 as usize
+                            ));
+                            text_drop_registration = Some(registration);
+                        }
+                        Err(e) => {
+                            log_line(&format!("native text drop target unavailable: {e}"));
+                        }
+                    }
                 }
             }
             let mut got_hotkey = false;
@@ -1676,6 +1699,37 @@ fn main() -> Result<(), slint::PlatformError> {
                             }
                         }
                         UiEvent::SelectedText(t) => ui.set_selected_text(t.into()),
+                        UiEvent::DroppedText(text) => {
+                            if ui.get_local_busy() || ui.get_cloud_busy() {
+                                ui.set_status("翻译仍在进行中，请稍后再拖入文本".into());
+                            } else {
+                                let text = text.trim().to_string();
+                                if text.is_empty() {
+                                    ui.set_status("拖入的文本为空".into());
+                                } else {
+                                    log_line(&format!(
+                                        "dropped text: {} chars",
+                                        text.chars().count()
+                                    ));
+                                    ui.set_selected_text(text.clone().into());
+                                    ui.set_local_text("".into());
+                                    ui.set_local_speed("".into());
+                                    ui.set_cloud_text("".into());
+                                    ui.set_local_busy(true);
+                                    ui.set_local_streaming(false);
+                                    pending_scroll = false;
+                                    reveal_after_scroll = false;
+                                    let _ = tx.send(UiEvent::Status(
+                                        "正在翻译拖入的文本…".into(),
+                                    ));
+                                    let cfg2 = cfg.clone();
+                                    let tx2 = tx.clone();
+                                    thread::spawn(move || {
+                                        run_local_translation(tx2, cfg2, text);
+                                    });
+                                }
+                            }
+                        }
                         UiEvent::LocalBusy(b) => {
                             ui.set_local_busy(b);
                             if b {
@@ -1791,6 +1845,16 @@ fn main() -> Result<(), slint::PlatformError> {
             thread::sleep(Duration::from_millis(1500));
             let _ = tx.send(UiEvent::HotkeyPressed);
         });
+    }
+    // 测试用：模拟一次文本拖入，验证替换原文与自动翻译链路。
+    if let Ok(text) = std::env::var("HYWOA_TEST_DROPPED_TEXT") {
+        if !text.trim().is_empty() {
+            let tx = tx.clone();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(1500));
+                let _ = tx.send(UiEvent::DroppedText(text));
+            });
+        }
     }
 
     // 测试用：设置 HYWOA_TEST_PREVIEW 后填入演示文本并显示主窗口（用于视觉回归）
