@@ -1,0 +1,6 @@
+// HyWoA Windows resources, compiled by embed-resource from build.rs.
+// The administrator manifest is only embedded for release builds.
+#ifdef HYWOA_RELEASE
+1 24 "assets/hywoa.manifest"
+#endif
+1 ICON "assets/logo.ico"

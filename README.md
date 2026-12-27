@@ -1,6 +1,6 @@
 # HyWoA
 
-<p align="center"><img src="ui/logo.png" width="96" alt="HyWoA"></p>
+<p align="center"><img src="assets/logo.png" width="96" alt="HyWoA"></p>
 
 **Windows 11 ARM64 本地 NPU 划词翻译工具**
 
@@ -74,6 +74,8 @@ HyWoA 是一款 Windows 11 ARM64 划词翻译工具。在任意程序里选中�
 
 脚本会把 exe 和 `sdk\` 同步到输出目录。当前 profile 没有 `models\` 时，会尝试从另一个 profile 硬链接；两边都没有只会警告，不会报错或自动下载。
 
+图标资源：`assets/logo.png` 用于窗口与托盘图标，`assets/logo.ico` 用于 exe 的多尺寸图标资源；更换软件图标时请同时更新这两个文件。构建脚本通过 `embed_resource` 直接编译 `assets/hywoa.rc`，不再自动生成 ICO。
+
 注意：
 
 - 直接 `cargo build --release` 只生成 `target\release\hywoa.exe`，不会更新 `target\release\hywoa\`。
@@ -99,11 +101,12 @@ HyWoA 是一款 Windows 11 ARM64 划词翻译工具。在任意程序里选中�
 
 ```text
 src/        Rust 源码
-ui/         Slint 界面、图标、manifest
+ui/         Slint 界面源码
+assets/     软件图标、界面 SVG、hywoa.manifest 与 hywoa.rc
 sdk/        运行时 SDK（geniex.dll + llama_cpp）
 build.ps1   构建并同步运行时目录
 build.cmd   build.ps1 的 CMD 包装
-build.rs    构建时生成 exe 图标、嵌入资源
+build.rs    用 embed_resource 嵌入图标与 release 清单
 Cargo.toml
 LICENSE
 ```
@@ -121,3 +124,4 @@ Slint、windows-rs、on-selected-text、arboard、ureq、serde，详见 `Cargo.t
 MIT — see [LICENSE](LICENSE). UI built with [Slint](https://slint.dev) under the Slint Royalty-free License.
 
 [![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)
+

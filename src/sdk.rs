@@ -138,7 +138,7 @@ struct GetPluginListOutput {
 }
 
 #[link(name = "kernel32")]
-extern "system" {
+unsafe extern "system" {
     fn LoadLibraryW(lpFileName: *const u16) -> *mut c_void;
     fn GetProcAddress(hModule: *mut c_void, lpProcName: *const c_char) -> *mut c_void;
 }
@@ -434,10 +434,6 @@ fn error_text(sdk: &Sdk, code: i32) -> String {
 }
 
 fn load_llm(model_id: &str) -> Result<Sdk, String> {
-    // 让 HTP 后端睡眠等待，降低 CPU 占用。
-    if std::env::var_os("GGML_HEXAGON_OPPOLL").is_none() {
-        std::env::set_var("GGML_HEXAGON_OPPOLL", "0");
-    }
     crate::log_line(&format!(
         "sdk: GGML_HEXAGON_OPPOLL={:?}",
         std::env::var("GGML_HEXAGON_OPPOLL")
@@ -581,8 +577,8 @@ unsafe extern "system" fn token_cb(token: *const c_char, user: *mut c_void) -> b
     if token.is_null() || user.is_null() {
         return true;
     }
-    let s = CStr::from_ptr(token).to_string_lossy();
-    let sink = &mut *(user as *mut TokenSink);
+    let s = unsafe { CStr::from_ptr(token) }.to_string_lossy();
+    let sink = unsafe { &mut *(user as *mut TokenSink) };
     sink.buf.push_str(&s);
     if let Some(f) = sink.on.as_mut() {
         f(&s);
@@ -592,21 +588,21 @@ unsafe extern "system" fn token_cb(token: *const c_char, user: *mut c_void) -> b
 
 unsafe fn free_template_output(sdk: &Sdk, out: &mut LlmApplyChatTemplateOutput) {
     if !out.formatted_text.is_null() {
-        (sdk.free_fn)(out.formatted_text as *mut c_void);
+        unsafe { (sdk.free_fn)(out.formatted_text as *mut c_void) };
         out.formatted_text = ptr::null_mut();
     }
     let g = &mut out.chat_template_grammar;
     if !g.grammar.is_null() {
-        (sdk.free_fn)(g.grammar as *mut c_void);
+        unsafe { (sdk.free_fn)(g.grammar as *mut c_void) };
     }
     if !g.generation_prompt.is_null() {
-        (sdk.free_fn)(g.generation_prompt as *mut c_void);
+        unsafe { (sdk.free_fn)(g.generation_prompt as *mut c_void) };
     }
     if !g.triggers.is_null() {
-        (sdk.free_fn)(g.triggers as *mut c_void);
+        unsafe { (sdk.free_fn)(g.triggers as *mut c_void) };
     }
     if !g.preserved_tokens.is_null() {
-        (sdk.free_fn)(g.preserved_tokens as *mut c_void);
+        unsafe { (sdk.free_fn)(g.preserved_tokens as *mut c_void) };
     }
 }
 

@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="320" viewBox="0 0 320 320">
+<g stroke="#E0E3DC" fill="none" opacity="0.75">
+<circle cx="160" cy="160" r="56" fill="none" stroke-width="0.8" stroke-dasharray="2 5"/>
+<circle cx="160" cy="160" r="84" fill="none" stroke-width="0.8" stroke-dasharray="1 7"/>
+<circle cx="160" cy="160" r="112" fill="none" stroke-width="0.8" stroke-dasharray="3 8"/>
+<circle cx="160" cy="160" r="140" fill="none" stroke-width="0.8"/>
+<path d="M300.00 160.00L306.00 160.00" stroke-width="0.7"/>
+<path d="M295.23 196.23L298.13 197.01" stroke-width="0.7"/>
+<path d="M281.24 230.00L283.84 231.50" stroke-width="0.7"/>
+<path d="M258.99 258.99L263.24 263.24" stroke-width="0.7"/>
+<path d="M230.00 281.24L231.50 283.84" stroke-width="0.7"/>
+<path d="M196.23 295.23L197.01 298.13" stroke-width="0.7"/>
+<path d="M160.00 300.00L160.00 306.00" stroke-width="0.7"/>
+<path d="M123.77 295.23L122.99 298.13" stroke-width="0.7"/>
+<path d="M90.00 281.24L88.50 283.84" stroke-width="0.7"/>
+<path d="M61.01 258.99L56.76 263.24" stroke-width="0.7"/>
+<path d="M38.76 230.00L36.16 231.50" stroke-width="0.7"/>
+<path d="M24.77 196.23L21.87 197.01" stroke-width="0.7"/>
+<path d="M20.00 160.00L14.00 160.00" stroke-width="0.7"/>
+<path d="M24.77 123.77L21.87 122.99" stroke-width="0.7"/>
+<path d="M38.76 90.00L36.16 88.50" stroke-width="0.7"/>
+<path d="M61.01 61.01L56.76 56.76" stroke-width="0.7"/>
+<path d="M90.00 38.76L88.50 36.16" stroke-width="0.7"/>
+<path d="M123.77 24.77L122.99 21.87" stroke-width="0.7"/>
+<path d="M160.00 20.00L160.00 14.00" stroke-width="0.7"/>
+<path d="M196.23 24.77L197.01 21.87" stroke-width="0.7"/>
+<path d="M230.00 38.76L231.50 36.16" stroke-width="0.7"/>
+<path d="M258.99 61.01L263.24 56.76" stroke-width="0.7"/>
+<path d="M281.24 90.00L283.84 88.50" stroke-width="0.7"/>
+<path d="M295.23 123.77L298.13 122.99" stroke-width="0.7"/>
+</g>
+<path d="M50.45 136.71A112 112 0 0 1 121.69 54.75" fill="none" stroke="#FF7B2E" stroke-width="2.2" opacity="0.85"/>
+<circle cx="226.19" cy="211.72" r="2.6" fill="#FF7B2E"/>
+<circle cx="48.19" cy="244.25" r="2.2" fill="#B9E432"/>
+</svg>

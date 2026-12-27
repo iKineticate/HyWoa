@@ -55,7 +55,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, FindWindowW, GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowRect,
-    GetWindowThreadProcessId, IsWindowVisible, SetForegroundWindow, SetTimer, SetWindowPos,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow, SetTimer, SetWindowPos,
     SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx, HHOOK, HWND_NOTOPMOST, HWND_TOPMOST,
     KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
     SW_SHOW, SW_SHOWNORMAL, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP,
@@ -204,10 +204,10 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
             let ptr = WINDOW_HWND.load(Ordering::Relaxed);
             if ptr != 0 {
                 let hwnd = HWND(ptr as *mut std::ffi::c_void);
-                if IsWindowVisible(hwnd).as_bool() {
-                    let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
+                if unsafe { IsWindowVisible(hwnd) }.as_bool() {
+                    let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
                     let mut rect = RECT::default();
-                    if GetWindowRect(hwnd, &mut rect).is_ok() {
+                    if unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok() {
                         let p = info.pt;
                         if p.x < rect.left
                             || p.x >= rect.right
@@ -223,7 +223,7 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
             }
         }
     }
-    CallNextHookEx(None, code, wparam, lparam)
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
 /// 低层鼠标钩子：窗口外点击时通知 UI 隐藏。
@@ -689,7 +689,7 @@ fn is_key_down(vk: i32) -> bool {
 /// 低层键盘钩子；RegisterHotKey 失败时接管热键。
 unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 && lparam.0 != 0 {
-        let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+        let kb = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
         let vk = kb.vkCode;
         let msg = wparam.0 as u32;
         let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
@@ -726,12 +726,14 @@ unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: 
             }
         } else if is_up && (vk == 0x5B || vk == 0x5C) && HOOK_MENU_MASK.load(Ordering::Relaxed) {
             // 在放行 Win-up 前注入并释放 Ctrl，避免系统弹出开始菜单。
-            keybd_event(0xA2, 0, KEYBD_EVENT_FLAGS(0), 0);
-            keybd_event(0xA2, 0, KEYEVENTF_KEYUP, 0);
+            unsafe {
+                keybd_event(0xA2, 0, KEYBD_EVENT_FLAGS(0), 0);
+                keybd_event(0xA2, 0, KEYEVENTF_KEYUP, 0);
+            }
             HOOK_MENU_MASK.store(false, Ordering::Relaxed);
         }
     }
-    CallNextHookEx(None, code, wparam, lparam)
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
 fn spawn_hotkey_thread(pending: Arc<Mutex<Option<String>>>, tx: mpsc::Sender<UiEvent>) {
@@ -1020,6 +1022,7 @@ fn activate_existing_window() {
 fn show_and_focus(ui: &MainWindow) {
     // 重新显示窗口时关闭设置浮层。
     ui.set_show_settings(false);
+    ui.set_animation_enabled(true);
     let _ = ui.show();
     if let Some(h) = window_hwnd(ui.window()) {
         unsafe {
@@ -1081,7 +1084,7 @@ fn apply_window_chrome(ui: &MainWindow, dark: bool) {
                 &dark_flag as *const _ as *const std::ffi::c_void,
                 4,
             );
-            let border: u32 = if dark { 0x00373737 } else { 0x00d6d6d6 };
+            let border: u32 = if dark { 0x003d3a2f } else { 0x00c0c6c9 };
             let _ = DwmSetWindowAttribute(
                 h,
                 DWMWA_BORDER_COLOR,
@@ -1204,6 +1207,13 @@ fn main() -> Result<(), slint::PlatformError> {
         return Ok(());
     }
 
+    // 让 HTP 后端睡眠等待，降低 CPU 占用。正常路径由重新拉起的子进程继承
+    // 该变量；如果重拉失败或绕过了重拉，在启动任何线程前在这里兜底设置。
+    if std::env::var_os("GGML_HEXAGON_OPPOLL").is_none() {
+        // SAFETY: 此处尚未创建 Slint 窗口或任何工作线程，没有并发访问环境变量。
+        unsafe { std::env::set_var("GGML_HEXAGON_OPPOLL", "0"); }
+    }
+
     // 先加载配置，DEBUG 日志开关从这里生效。
     let cfg = Arc::new(Mutex::new(load_config()));
     set_debug_logging(cfg.lock().unwrap().debug_mode);
@@ -1318,6 +1328,7 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(ui) = w.upgrade() {
                 // 隐藏到托盘时一并收起设置浮层，避免重新显示时残留。
                 ui.set_show_settings(false);
+                ui.set_animation_enabled(false);
                 let _ = ui.hide();
             }
         });
@@ -1622,6 +1633,17 @@ fn main() -> Result<(), slint::PlatformError> {
                     ui.set_local_streaming(false);
                 }
             }
+            // Pause the visual animations whenever the window is hidden,
+            // minimized, or otherwise not visible to the user.
+            let stored = WINDOW_HWND.load(Ordering::Relaxed);
+            let hwnd = window_hwnd(ui.window())
+                .or_else(|| (stored != 0).then(|| HWND(stored as *mut std::ffi::c_void)));
+            if let Some(h) = hwnd {
+                let active = unsafe { IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() };
+                if ui.get_animation_enabled() != active {
+                    ui.set_animation_enabled(active);
+                }
+            }
             let mut got_hotkey = false;
             {
                 let guard = rx.borrow_mut();
@@ -1648,6 +1670,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             let busy = ui.get_local_busy() || ui.get_cloud_busy();
                             if cfg.lock().unwrap().hide_on_click_outside && !busy {
                                 ui.set_show_settings(false);
+                                ui.set_animation_enabled(false);
                                 let _ = ui.hide();
                                 log_line("hide on click outside");
                             }
@@ -1770,6 +1793,19 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
+    // 测试用：设置 HYWOA_TEST_PREVIEW 后填入演示文本并显示主窗口（用于视觉回归）
+    if std::env::var_os("HYWOA_TEST_PREVIEW").is_some() {
+        ui.set_selected_text("Synthesize information. Subtract limits. Equal infinity.".into());
+        ui.set_local_text("汇聚信息。减去限制。等于无限。".into());
+        ui.set_cloud_text("信息合成。消减边界。归于无限。".into());
+        // Preview fixture: do not fabricate a token rate.  The real local
+        // translation path fills local_speed from the measured runtime.
+        ui.set_local_speed("".into());
+        ui.set_status("界面预览".into());
+        ui.set_animation_enabled(true);
+        let _ = ui.show();
+    }
+
     // 测试用：设置 HYWOA_TEST_SETTINGS 后直接展开设置浮层（并显示窗口）
     if std::env::var_os("HYWOA_TEST_SETTINGS").is_some() {
         let c = cfg.lock().unwrap().clone();
@@ -1782,6 +1818,7 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.set_edit_hide_on_click(c.hide_on_click_outside);
         ui.set_edit_debug(c.debug_mode);
         ui.set_show_settings(true);
+        ui.set_animation_enabled(true);
         let _ = ui.show();
     }
 

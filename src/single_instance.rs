@@ -16,7 +16,14 @@ pub struct SingleInstance {
 impl SingleInstance {
     /// 创建系统级互斥量，保证只运行一个实例。
     pub fn new() -> Result<Self> {
-        let name = to_wide(&format!("Global\\{APP_NAME}"));
+        // Debug builds use a separate mutex so they can be tested while the
+        // installed release instance is running.
+        let mutex_name = if cfg!(debug_assertions) {
+            format!("Global\\{APP_NAME}-debug")
+        } else {
+            format!("Global\\{APP_NAME}")
+        };
+        let name = to_wide(&mutex_name);
 
         let handle = unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) }
             .context("Failed to create single instance mutex.")?;
