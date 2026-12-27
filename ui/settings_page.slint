@@ -1,0 +1,391 @@
+import { IconButton, RhineButton, RhineChip, RhineField, RhineLink, RhineToggle } from "components.slint";
+
+// System configuration page (replaces the small settings popup).
+export component SettingsPage inherits Rectangle {
+    in property <bool> dark_theme: false;
+    in property <angle> orbit_angle: 0deg;
+    in property <length> page_inset: 20px;
+    in property <int> text_weight: 400;
+    in property <string> hotkey_text: "Alt+F";
+    in property <string> local_model_info: "";
+
+    in-out property <string> edit_hotkey: "";
+    in-out property <string> edit_deepseek_key: "";
+    in-out property <string> edit_deepseek_model: "";
+    in-out property <bool> edit_wrap: true;
+    in-out property <bool> edit_auto_copy: true;
+    in-out property <bool> edit_follow_system: true;
+    in-out property <bool> edit_hide_on_click: false;
+    in-out property <bool> edit_debug: false;
+
+    callback drag_start();
+    callback drag_move();
+    callback drag_end();
+    callback close_settings();
+    callback save_settings();
+    callback cancel_settings();
+    callback quit_app();
+    callback open_model_link();
+    callback open_model_folder();
+
+    // Local copy of the Rhine palette used by this page.
+    property <brush> c-bg: root.dark_theme ? #11181B : #E7E5E1;
+    property <brush> c-ink: root.dark_theme ? #E0E3DC : #111214;
+    property <brush> c-ink-soft: root.dark_theme ? #C0C9C6 : #3D423E;
+    property <brush> c-muted: root.dark_theme ? #A6B0B1 : #6D6961;
+    property <brush> c-line: root.dark_theme ? #2F3A3D : #C9C6C0;
+    property <brush> c-orange: root.dark_theme ? #FF7B2E : #FF7B00;
+    property <brush> c-panel2: root.dark_theme ? #1E2A2E : #E2E0DC;
+
+    background: root.c-bg;
+
+    Image {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        source: root.dark_theme
+            ? @image-url("../assets/rhine-bg-dark.svg")
+            : @image-url("../assets/rhine-bg-light.svg");
+    }
+    Image {
+        x: 170px;
+        y: -64px;
+        width: 320px;
+        height: 320px;
+        source: root.dark_theme
+            ? @image-url("../assets/rhine-orbit-dark.svg")
+            : @image-url("../assets/rhine-orbit-light.svg");
+        transform-rotation: root.orbit_angle;
+    }
+
+    // Modal shield: the full-page configuration view must not let clicks
+    // reach the translation controls that remain underneath it.
+    TouchArea {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        clicked => { }
+    }
+
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: 72px;
+        background: transparent;
+
+        TouchArea {
+            x: 0;
+            y: 0;
+            width: 300px;
+            height: 70px;
+            pointer-event(ev) => {
+                if (ev.kind == PointerEventKind.down) {
+                    root.drag_start();
+                } else if (ev.kind == PointerEventKind.move) {
+                    root.drag_move();
+                } else if (ev.kind == PointerEventKind.up) {
+                    root.drag_end();
+                }
+            }
+        }
+
+        Rectangle {
+            x: root.page_inset;
+            y: 16px;
+            width: 40px;
+            height: 40px;
+            background: root.c-orange;
+            Image {
+                x: 3px;
+                y: 12px;
+                width: 34px;
+                height: 16px;
+                source: @image-url("../assets/icons/rhine-emblem.svg");
+            }
+        }
+        Text {
+            x: root.page_inset + 50px;
+            y: 7px;
+            text: "SYSTEM CONFIG";
+            color: root.c-ink;
+            font-family: "Bahnschrift";
+            font-size: 25px;
+            font-weight: 700;
+            letter-spacing: 1px;
+        }
+        Text {
+            font-weight: root.text_weight;
+            x: root.page_inset + 51px;
+            y: 44px;
+            text: "RHINE LAB // TERMINAL PARAMETERS";
+            color: root.c-muted;
+            font-family: "Cascadia Mono";
+            font-size: 7.5px;
+            letter-spacing: 1.1px;
+        }
+        IconButton {
+            x: root.width - root.page_inset - 26px;
+            y: 18px;
+            icon: @image-url("../assets/icons/close.svg");
+            icon_color: root.c-ink-soft;
+            icon_hover_color: root.c-orange;
+            danger: true;
+            danger_color: root.c-orange;
+            hover_bg: root.c-panel2;
+            clicked => { root.close_settings(); }
+        }
+        Rectangle {
+            x: root.page_inset;
+            y: 69px;
+            width: root.width - 2 * root.page_inset;
+            height: 1px;
+            background: root.c-line;
+        }
+        Rectangle {
+            x: root.page_inset;
+            y: 67px;
+            width: 24px;
+            height: 2px;
+            background: root.c-orange;
+        }
+    }
+
+    VerticalLayout {
+        x: root.page_inset;
+        y: 82px;
+        width: root.width - 2 * root.page_inset;
+        height: root.height - 98px;
+        spacing: 4px;
+
+        HorizontalLayout {
+            height: 18px;
+            spacing: 6px;
+            RhineChip { label: "01"; dark: root.dark_theme; }
+            Text {
+                height: parent.height;
+                text: "CONNECTION / 连接";
+                color: root.c-ink;
+                font-family: "Bahnschrift";
+                font-size: 10px;
+                font-weight: 600;
+                letter-spacing: 1px;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                font-weight: root.text_weight;
+                height: parent.height;
+                text: "LINK";
+                color: root.c-muted;
+                font-family: "Cascadia Mono";
+                font-size: 7.5px;
+                letter-spacing: 0.9px;
+                vertical-alignment: center;
+            }
+        }
+
+        VerticalLayout {
+            spacing: 3px;
+
+            VerticalLayout {
+                spacing: 2px;
+                Text {
+                    font-weight: root.text_weight;
+                    text: "HOTKEY // 快捷键（当前 " + root.hotkey_text + "）";
+                    color: root.c-muted;
+                    font-size: 9px;
+                    letter-spacing: 0.3px;
+                }
+                RhineField {
+                    height: 28px;
+                    text <=> root.edit_hotkey;
+                    placeholder: "Alt+F";
+                    dark: root.dark_theme;
+                }
+            }
+            VerticalLayout {
+                spacing: 2px;
+                Text {
+                    font-weight: root.text_weight;
+                    text: "API KEY // DeepSeek";
+                    color: root.c-muted;
+                    font-size: 9px;
+                    letter-spacing: 0.3px;
+                }
+                RhineField {
+                    height: 28px;
+                    text <=> root.edit_deepseek_key;
+                    placeholder: "sk-...";
+                    password: true;
+                    dark: root.dark_theme;
+                }
+            }
+            VerticalLayout {
+                spacing: 2px;
+                Text {
+                    font-weight: root.text_weight;
+                    text: "MODEL // DeepSeek 模型";
+                    color: root.c-muted;
+                    font-size: 9px;
+                    letter-spacing: 0.3px;
+                }
+                RhineField {
+                    height: 28px;
+                    text <=> root.edit_deepseek_model;
+                    placeholder: "deepseek-flash / deepseek-v4-pro";
+                    dark: root.dark_theme;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            height: 18px;
+            spacing: 6px;
+            RhineChip { label: "02"; dark: root.dark_theme; }
+            Text {
+                height: parent.height;
+                text: "BEHAVIOR / 行为";
+                color: root.c-ink;
+                font-family: "Bahnschrift";
+                font-size: 10px;
+                font-weight: 600;
+                letter-spacing: 1px;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                font-weight: root.text_weight;
+                height: parent.height;
+                text: "SYSTEM";
+                color: root.c-muted;
+                font-family: "Cascadia Mono";
+                font-size: 7.5px;
+                letter-spacing: 0.9px;
+                vertical-alignment: center;
+            }
+        }
+
+        RhineToggle {
+            height: 24px;
+            label: "自动换行";
+            checked <=> root.edit_wrap;
+            dark: root.dark_theme;
+        }
+        RhineToggle {
+            height: 24px;
+            label: "译后自动复制";
+            checked <=> root.edit_auto_copy;
+            dark: root.dark_theme;
+        }
+        RhineToggle {
+            height: 24px;
+            label: "跟随系统主题";
+            checked <=> root.edit_follow_system;
+            dark: root.dark_theme;
+        }
+        RhineToggle {
+            height: 24px;
+            label: "点击外部隐藏";
+            checked <=> root.edit_hide_on_click;
+            dark: root.dark_theme;
+        }
+        RhineToggle {
+            height: 24px;
+            label: "DEBUG 模式（记录日志）";
+            checked <=> root.edit_debug;
+            dark: root.dark_theme;
+        }
+
+        HorizontalLayout {
+            height: 18px;
+            spacing: 6px;
+            RhineChip { label: "03"; dark: root.dark_theme; }
+            Text {
+                height: parent.height;
+                text: "LOCAL MODEL / 本地模型";
+                color: root.c-ink;
+                font-family: "Bahnschrift";
+                font-size: 10px;
+                font-weight: 600;
+                letter-spacing: 1px;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                font-weight: root.text_weight;
+                height: parent.height;
+                text: "GGUF";
+                color: root.c-muted;
+                font-family: "Cascadia Mono";
+                font-size: 7.5px;
+                letter-spacing: 0.9px;
+                vertical-alignment: center;
+            }
+        }
+
+        Text {
+            font-weight: root.text_weight;
+            height: 28px;
+            text: "本地模型：" + root.local_model_info;
+            color: root.c-muted;
+            font-size: 9px;
+            wrap: word-wrap;
+            overflow: elide;
+        }
+        HorizontalLayout {
+            height: 18px;
+            spacing: 16px;
+            RhineLink {
+                label: "DOWNLOAD GGUF";
+                dark: root.dark_theme;
+                clicked => { root.open_model_link(); }
+            }
+            RhineLink {
+                label: "OPEN MODEL FOLDER";
+                dark: root.dark_theme;
+                clicked => { root.open_model_folder(); }
+            }
+        }
+        Text {
+            font-weight: root.text_weight;
+            height: 26px;
+            text: "下载 GGUF 后放进模型文件夹；文件名不限。Q4_K_M 更快，Q8_0 更准。";
+            color: root.c-muted;
+            font-size: 9px;
+            wrap: word-wrap;
+            overflow: elide;
+        }
+        Rectangle { vertical-stretch: 1; }
+
+        HorizontalLayout {
+            height: 32px;
+            spacing: 8px;
+            RhineButton {
+                width: 76px;
+                height: 30px;
+                label: "QUIT";
+                dark: root.dark_theme;
+                clicked => { root.quit_app(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            RhineButton {
+                width: 68px;
+                height: 30px;
+                label: "CANCEL";
+                dark: root.dark_theme;
+                clicked => { root.cancel_settings(); }
+            }
+            RhineButton {
+                width: 68px;
+                height: 30px;
+                label: "SAVE";
+                primary: true;
+                dark: root.dark_theme;
+                clicked => { root.save_settings(); }
+            }
+        }
+    }
+}

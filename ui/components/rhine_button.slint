@@ -1,0 +1,49 @@
+export component RhineButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> dark: false;
+    callback clicked();
+
+    height: 30px;
+    border-radius: 0px;
+    border-width: 1px;
+    border-color: root.primary
+        ? (root.dark ? #FF7B2E : #FF7B00)
+        : (root.danger
+            ? (root.dark ? #A34A3B : #C67868)
+            : (root.dark ? #3B484B : #B8B3A9));
+    background: root.primary
+        ? (touch.pressed
+            ? (root.dark ? #D95E19 : #DC6700)
+            : (touch.has_hover ? (root.dark ? #FF8C47 : #FF8B1E) : (root.dark ? #FF7B2E : #FF7B00)))
+        : (touch.pressed
+            ? (root.dark ? #273235 : #D8D4CB)
+            : (touch.has_hover ? (root.dark ? #202A2E : #EEEAE2) : transparent));
+    animate background { duration: 140ms; }
+    animate border-color { duration: 140ms; }
+
+    Text {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        text: root.label;
+        color: root.primary
+            ? #111214
+            : (root.danger
+                ? (root.dark ? #FF9A84 : #9E321C)
+                : (root.dark ? #E8ECE8 : #111214));
+        font-family: "Bahnschrift";
+        font-size: 9px;
+        font-weight: 600;
+        letter-spacing: 1.1px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}

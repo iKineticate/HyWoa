@@ -1,0 +1,25 @@
+export component RhineChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> dark: false;
+
+    height: 18px;
+    width: label_text.preferred-width + 14px;
+    background: root.dark ? #080B0D : #101112;
+    border-width: 1px;
+    border-color: root.dark ? #354144 : transparent;
+    border-radius: 1px;
+    clip: true;
+
+    label_text := Text {
+        x: 7px;
+        y: 0;
+        height: parent.height;
+        text: root.label;
+        color: #F3F1EB;
+        font-family: "Bahnschrift";
+        font-size: 8px;
+        font-weight: 600;
+        letter-spacing: 1.1px;
+        vertical-alignment: center;
+    }
+}

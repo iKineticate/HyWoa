@@ -1,0 +1,762 @@
+import { Palette, ScrollView } from "std-widgets.slint";
+import { FlatTextEdit, IconButton, RhineButton, RhineChip } from "components.slint";
+import { SettingsPage } from "settings_page.slint";
+
+// ---------------------------------------------------------------------------
+// Main window
+// ---------------------------------------------------------------------------
+
+export component MainWindow inherits Window {
+    title: "HyWoA";
+    icon: @image-url("../assets/logo.png");
+    width: 400px;
+    height: 560px;
+    background: root.c-bg;
+    no-frame: true;
+    default-font-family: root.ui_font;
+    default-font-size: 12px;
+
+    in-out property <bool> pinned: false;
+    in-out property <bool> wrap_enabled: true;
+    in-out property <bool> auto_copy: true;
+    in-out property <bool> show_settings: false;
+    in-out property <bool> local_busy: false;
+    in-out property <bool> cloud_busy: false;
+    in-out property <string> selected_text: "";
+    in-out property <string> local_text: "";
+    in-out property <string> local_speed: "";
+    in-out property <string> cloud_text: "";
+    in-out property <string> status: "就绪";
+    in-out property <string> hotkey_text: "Alt+F";
+    in-out property <string> local_model_label: "未找到模型";
+    in-out property <string> local_model_info: "未找到本地模型";
+    in-out property <string> edit_hotkey: "";
+    in-out property <string> edit_deepseek_key: "";
+    in-out property <string> edit_deepseek_model: "";
+    in-out property <bool> edit_wrap: true;
+    in-out property <bool> edit_auto_copy: true;
+    in-out property <length> local_scroll_y: 0px;
+    out property <length> local_content_h: local_edit.content-height;
+    out property <length> local_visible_h: local_edit.visible-height;
+    in-out property <bool> local_streaming: false;
+    in-out property <bool> dark_theme: false;
+    in-out property <bool> edit_follow_system: true;
+    in-out property <bool> edit_hide_on_click: false;
+    in-out property <bool> edit_debug: false;
+
+    callback drag_start();
+    callback drag_move();
+    callback drag_end();
+    callback toggle_pin();
+    callback close_clicked();
+    callback copy_local();
+    callback copy_cloud();
+    callback cloud_translate();
+    callback translate_manual();
+    callback open_settings();
+    callback close_settings();
+    callback save_settings();
+    callback cancel_settings();
+    callback quit_app();
+    callback toggle_theme();
+    callback open_model_link();
+    callback open_model_folder();
+
+    // ---- Rhine Lab palette: daylight lab / night-shift graphite ----
+    // Rhine Lab archive palette (paper / ink / safety orange / acid lime).
+    // Light values follow the Rhine-Lab-Dashboard and Rhine Lab archive tokens;
+    // dark is the graphite night-shift variant from RhineLabUI / Rhine Lab Motion.
+    property <brush> c-bg: root.dark_theme ? #11181B : #E7E5E1;
+    property <brush> c-panel: root.dark_theme ? #172023 : #F6F5F2;
+    property <brush> c-panel2: root.dark_theme ? #1E2A2E : #E2E0DC;
+    property <brush> c-ink: root.dark_theme ? #E0E3DC : #111214;
+    property <brush> c-ink-soft: root.dark_theme ? #C0C9C6 : #3D423E;
+    property <brush> c-muted: root.dark_theme ? #A6B0B1 : #6D6961;
+    property <brush> c-line: root.dark_theme ? #2F3A3D : #C9C6C0;
+    property <brush> c-line-strong: root.dark_theme ? #536166 : #8B8882;
+    property <brush> c-orange: root.dark_theme ? #FF7B2E : #FF7B00;
+    property <brush> c-orange-deep: root.dark_theme ? #D95E19 : #E35D00;
+    property <brush> c-orange-text: root.dark_theme ? #FFA25F : #B54A09;
+    property <brush> c-lime: #B9E432;
+    property <brush> c-plate: root.dark_theme ? #080B0D : #101112;
+    property <brush> c-on-plate: #F2F0EB;
+    property <color> c-orange-color: root.dark_theme ? #FF7B2E : #FF7B00;
+
+    // Dark-mode optical compensation: the lightweight window frame and cool
+    // graphite make the same sized white glyphs look thinner.  Use a real
+    // Medium face and keep light mode on the original YaHei UI Regular.
+    property <string> ui_font: root.dark_theme ? "HarmonyOS Sans SC" : "Microsoft YaHei UI";
+    property <int> text_weight: root.dark_theme ? 500 : 400;
+    property <length> page_inset: 20px;
+
+    // Rust keeps this in sync with the actual Win32 visibility/minimized state.
+    // Hidden or minimized windows stop the 60ms animation clock entirely.
+    in-out property <bool> animation_enabled: false;
+    property <int> tick: 0;
+    property <float> scan: Math.mod(root.tick, 100) * 0.01;
+    property <bool> pulse: Math.mod(root.tick, 40) < 20;
+    // One slow orbit rotation every 60 seconds; the orbital layer is a
+    // transparent 320x320 SVG centred on the original orbit centre (330,96).
+    property <angle> orbit_angle: (Math.mod(root.tick, 1000) * 0.36) * 1deg;
+    property <bool> any_busy: root.local_busy || root.cloud_busy;
+
+    // Existing std-widget palette sync for scrollbars and context menus.
+    property <int> applied_theme: -1;
+    Timer {
+        interval: 100ms;
+        running: true;
+        triggered => {
+            if root.applied_theme != (root.dark_theme ? 1 : 0) {
+                root.applied_theme = root.dark_theme ? 1 : 0;
+                Palette.color-scheme = root.dark_theme ? ColorScheme.dark : ColorScheme.light;
+            }
+        }
+    }
+
+    // Low-frequency life: scanning line and status pulse.  The period is kept
+    // deliberately slow (<0.5 Hz for the pulse) so it never competes with text.
+    Timer {
+        interval: 60ms;
+        running: root.animation_enabled && !root.minimized;
+        triggered => { root.tick = root.tick + 1; }
+    }
+
+    // Background archive layer.  Both SVGs are flat-colour, original artwork.
+    Image {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        source: root.dark_theme
+            ? @image-url("../assets/rhine-bg-dark.svg")
+            : @image-url("../assets/rhine-bg-light.svg");
+    }
+    // Slowly rotating orbital reticle in the upper-right background.
+    Image {
+        x: 170px;
+        y: -64px;
+        width: 320px;
+        height: 320px;
+        source: root.dark_theme
+            ? @image-url("../assets/rhine-orbit-dark.svg")
+            : @image-url("../assets/rhine-orbit-light.svg");
+        transform-rotation: root.orbit_angle;
+    }
+
+    // ---- Main page layout ----
+    VerticalLayout {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        spacing: 10px;
+
+        // Title bar / brand rail
+        Rectangle {
+            height: 72px;
+            background: transparent;
+
+            TouchArea {
+                x: 0;
+                y: 0;
+                width: 270px;
+                height: 70px;
+                pointer-event(ev) => {
+                    if (ev.kind == PointerEventKind.down) {
+                        root.drag_start();
+                    } else if (ev.kind == PointerEventKind.move) {
+                        root.drag_move();
+                    } else if (ev.kind == PointerEventKind.up) {
+                        root.drag_end();
+                    }
+                }
+            }
+
+            Rectangle {
+                x: root.page_inset;
+                y: 16px;
+                width: 40px;
+                height: 40px;
+                background: root.c-orange;
+                Image {
+                    x: 3px;
+                    y: 12px;
+                    width: 34px;
+                    height: 16px;
+                    source: @image-url("../assets/icons/rhine-emblem.svg");
+                }
+            }
+
+            title_text := Text {
+                x: root.page_inset + 50px;
+                y: 6px;
+                text: "HYWOA";
+                color: root.c-ink;
+                font-family: "Bahnschrift";
+                font-size: 28px;
+                font-weight: 700;
+                letter-spacing: 1.2px;
+            }
+            Rectangle {
+                x: title_text.x + title_text.preferred-width + 3px;
+                y: 30px;
+                width: 5px;
+                height: 5px;
+                background: root.c-orange;
+            }
+            Text {
+                font-weight: root.text_weight;
+                x: root.page_inset + 51px;
+                y: 44px;
+                text: "RHINE LAB // TRANSLATION TERMINAL";
+                color: root.c-muted;
+                font-family: "Cascadia Mono";
+                font-size: 7.5px;
+                letter-spacing: 1.1px;
+            }
+
+            HorizontalLayout {
+                x: root.width - root.page_inset - 112px;
+                y: 16px;
+                width: 112px;
+                height: 28px;
+                spacing: 2px;
+
+                IconButton {
+                    width: 26px;
+                    height: 26px;
+                    icon: root.dark_theme ? @image-url("../assets/icons/sun.svg") : @image-url("../assets/icons/moon.svg");
+                    icon_color: root.c-ink-soft;
+                    icon_hover_color: root.c-ink;
+                    hover_bg: root.c-panel2;
+                    clicked => { root.toggle_theme(); }
+                }
+                IconButton {
+                    width: 26px;
+                    height: 26px;
+                    icon: @image-url("../assets/icons/settings.svg");
+                    icon_color: root.c-ink-soft;
+                    icon_hover_color: root.c-ink;
+                    hover_bg: root.c-panel2;
+                    clicked => { root.open_settings(); }
+                }
+                IconButton {
+                    width: 26px;
+                    height: 26px;
+                    icon: @image-url("../assets/icons/pin.svg");
+                    icon_color: root.pinned ? root.c-orange : root.c-ink-soft;
+                    icon_hover_color: root.pinned ? root.c-orange : root.c-ink;
+                    hover_bg: root.c-panel2;
+                    clicked => { root.toggle_pin(); }
+                }
+                IconButton {
+                    width: 26px;
+                    height: 26px;
+                    icon: @image-url("../assets/icons/close.svg");
+                    icon_color: root.c-ink-soft;
+                    icon_hover_color: root.c-orange;
+                    danger: true;
+                    danger_color: root.c-orange;
+                    hover_bg: root.c-panel2;
+                    clicked => { root.close_clicked(); }
+                }
+            }
+
+            Rectangle {
+                x: root.page_inset;
+                y: 69px;
+                width: root.width - 2 * root.page_inset;
+                height: 1px;
+                background: root.c-line;
+            }
+            Rectangle {
+                x: root.page_inset;
+                y: 67px;
+                width: 24px;
+                height: 2px;
+                background: root.c-orange;
+            }
+        }
+
+        // Content column.  The left/right spacers keep the cards inset from the
+        // frame exactly like the header rail and the settings page.
+        HorizontalLayout {
+            width: root.width;
+            height: root.height - 98px;
+            spacing: 0;
+
+            Rectangle {
+                width: root.page_inset;
+                height: 100%;
+                background: transparent;
+            }
+
+            VerticalLayout {
+                width: root.width - 2 * root.page_inset;
+                height: 100%;
+                spacing: 8px;
+
+                // ---- Source header ----
+            HorizontalLayout {
+                height: 18px;
+                spacing: 6px;
+                RhineChip { label: "SOURCE"; dark: root.dark_theme; }
+                Text {
+                    font-weight: root.text_weight;
+                    height: parent.height;
+                    text: "X-001 / INPUT";
+                    color: root.c-muted;
+                    font-family: "Cascadia Mono";
+                    font-size: 8px;
+                    letter-spacing: 0.8px;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Text {
+                    height: parent.height;
+                    text: root.hotkey_text;
+                    color: root.c-orange-text;
+                    font-family: "Cascadia Mono";
+                    font-size: 8px;
+                    font-weight: 600;
+                    letter-spacing: 0.8px;
+                    vertical-alignment: center;
+                }
+            }
+
+            // ---- Source editor ----
+            // No clip layer here: Slint 1.19 FemtoVG wobbles children of a
+            // rounded clip when their bounding box changes (the moving scan
+            // line).  FlatTextEdit clips its own content, so this is safe.
+            Rectangle {
+                height: 98px;
+                background: root.c-panel;
+                border-width: 1px;
+                border-color: root.c-line;
+                border-radius: 2px;
+
+                Rectangle {
+                    x: 0;
+                    y: (parent.height - 1px) * root.scan;
+                    width: 100%;
+                    height: 1px;
+                    background: root.c-orange;
+                    opacity: 0.07;
+                }
+
+                FlatTextEdit {
+                    x: 10px;
+                    y: 8px;
+                    width: parent.width - 20px;
+                    height: parent.height - 42px;
+                    text <=> root.selected_text;
+                    wrap: word-wrap;
+                    placeholder: "按 " + root.hotkey_text + " 翻译选中文字，或拖拽文本到窗口";
+                    font_family: root.ui_font;
+                    font_weight: root.text_weight;
+                    font_size: root.dark_theme ? 12.5px : 12px;
+                    text_color: root.c-ink;
+                    placeholder_color: root.c-muted;
+                    selection_bg: root.c-orange-color;
+                    selection_fg: #111214;
+                }
+                Rectangle {
+                    x: 10px;
+                    y: parent.height - 30px;
+                    width: parent.width - 20px;
+                    height: 1px;
+                    background: root.c-line;
+                }
+                Text {
+                    font-weight: root.text_weight;
+                    x: 10px;
+                    y: parent.height - 26px;
+                    height: 18px;
+                    text: "INPUT BUFFER";
+                    color: root.c-muted;
+                    font-family: "Cascadia Mono";
+                    font-size: 7.5px;
+                    letter-spacing: 0.9px;
+                    vertical-alignment: center;
+                }
+                RhineButton {
+                    x: parent.width - 100px;
+                    y: parent.height - 30px;
+                    width: 88px;
+                    height: 24px;
+                    label: "TRANSLATE";
+                    primary: true;
+                    dark: root.dark_theme;
+                    clicked => { root.translate_manual(); }
+                }
+            }
+
+            // ---- Local header ----
+            HorizontalLayout {
+                height: 20px;
+                spacing: 6px;
+                RhineChip { label: "LOCAL"; dark: root.dark_theme; }
+                Rectangle {
+                    y: (parent.height - 5px) / 2;
+                    width: 5px;
+                    height: 5px;
+                    background: root.local_busy ? root.c-orange : root.c-lime;
+                    opacity: root.local_busy ? (root.pulse ? 1.0 : 0.35) : 1.0;
+                }
+                Text {
+                    font-weight: root.text_weight;
+                    height: parent.height;
+                    horizontal-stretch: 1;
+                    text: root.local_model_label;
+                    color: root.c-ink-soft;
+                    font-family: "Bahnschrift";
+                    font-size: 9px;
+                    letter-spacing: 0.5px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                Text {
+                    visible: root.local_busy;
+                    height: parent.height;
+                    text: "NPU ACTIVE";
+                    color: root.c-orange-text;
+                    font-family: "Cascadia Mono";
+                    font-size: 7.5px;
+                    font-weight: 600;
+                    letter-spacing: 0.8px;
+                    vertical-alignment: center;
+                }
+                Text {
+                    height: parent.height;
+                    text: "NPU";
+                    color: root.c-ink-soft;
+                    font-family: "Cascadia Mono";
+                    font-size: 8px;
+                    font-weight: 600;
+                    letter-spacing: 0.8px;
+                    vertical-alignment: center;
+                }
+            }
+
+            // ---- Local result (primary observation window) ----
+            Rectangle {
+                vertical-stretch: 1;
+                background: root.c-panel;
+                    border-width: 1px;
+                    border-color: root.c-line;
+                    border-radius: 2px;
+                    clip: true;
+
+                // Faint archive emblem behind the output text.
+                Image {
+                    x: parent.width - 150px;
+                    y: parent.height - 105px;
+                    width: 170px;
+                    height: 79px;
+                    source: @image-url("../assets/icons/rhine-emblem.svg");
+                    colorize: root.c-ink;
+                    opacity: 0.035;
+                }
+
+                Rectangle {
+                    x: 0;
+                    y: (parent.height - 1px) * root.scan;
+                    width: 100%;
+                    height: 1px;
+                    background: root.c-orange;
+                    opacity: root.local_busy ? 0.34 : 0.07;
+                }
+
+                // Four cut-corner registration brackets.
+                Rectangle { x: 0; y: 0; width: 11px; height: 1px; background: root.c-orange; }
+                Rectangle { x: 0; y: 0; width: 1px; height: 11px; background: root.c-orange; }
+                Rectangle { x: parent.width - 11px; y: 0; width: 11px; height: 1px; background: root.c-orange; }
+                Rectangle { x: parent.width - 1px; y: 0; width: 1px; height: 11px; background: root.c-orange; }
+                Rectangle { x: 0; y: parent.height - 1px; width: 11px; height: 1px; background: root.c-orange; }
+                Rectangle { x: 0; y: parent.height - 11px; width: 1px; height: 11px; background: root.c-orange; }
+                Rectangle { x: parent.width - 11px; y: parent.height - 1px; width: 11px; height: 1px; background: root.c-orange; }
+                Rectangle { x: parent.width - 1px; y: parent.height - 11px; width: 1px; height: 11px; background: root.c-orange; }
+
+                local_edit := FlatTextEdit {
+                    x: 12px;
+                    y: 10px;
+                    width: parent.width - 24px;
+                    height: parent.height - 38px;
+                    text <=> root.local_text;
+                    wrap: root.wrap_enabled ? word-wrap : no-wrap;
+                    content-y <=> root.local_scroll_y;
+                    placeholder: "本地翻译结果（可编辑）";
+                    font_family: "Microsoft YaHei UI";
+                    text_color: root.c-ink;
+                    placeholder_color: root.c-muted;
+                    selection_bg: root.c-orange-color;
+                    selection_fg: #111214;
+                }
+
+                // Streaming output is a read-only view that follows the end.
+                if root.local_streaming : Rectangle {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: parent.height - 34px;
+                    background: root.c-panel;
+
+                    stream_scroll := ScrollView {
+                        x: 12px;
+                        y: 10px;
+                        width: parent.width - 24px;
+                        height: parent.height - 20px;
+                        content-width: self.visible-width;
+                        content-height: max(self.visible-height, stream_text.preferred-height);
+                        content-y: min(0px, self.visible-height - self.content-height);
+                        stream_text := Text {
+                            width: stream_scroll.visible-width;
+                            text: root.local_text;
+                            wrap: word-wrap;
+                            font-family: root.ui_font;
+                            font-size: root.dark_theme ? 12.5px : 12px;
+                            font-weight: root.text_weight;
+                            color: root.c-ink;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    x: 12px;
+                    y: parent.height - 30px;
+                    width: parent.width - 24px;
+                    height: 1px;
+                    background: root.c-line;
+                }
+                IconButton {
+                    x: 6px;
+                    y: parent.height - 28px;
+                    icon: @image-url("../assets/icons/copy.svg");
+                    icon_color: root.c-ink-soft;
+                    icon_hover_color: root.c-orange;
+                    hover_bg: root.c-panel2;
+                    clicked => { root.copy_local(); }
+                }
+                Text {
+                    font-weight: root.text_weight;
+                    x: 34px;
+                    y: parent.height - 28px;
+                    height: 24px;
+                    text: "LOCAL BUFFER";
+                    color: root.c-muted;
+                    font-family: "Cascadia Mono";
+                    font-size: 7.5px;
+                    letter-spacing: 0.9px;
+                    vertical-alignment: center;
+                }
+                Text {
+                    font-weight: root.text_weight;
+                    visible: root.local_speed != "";
+                    x: parent.width - self.width - 10px;
+                    y: parent.height - 28px;
+                    height: 24px;
+                    text: root.local_speed;
+                    color: root.c-muted;
+                    font-family: "Cascadia Mono";
+                    font-size: 7.5px;
+                    vertical-alignment: center;
+                }
+                }
+
+            // ---- Cloud header ----
+            HorizontalLayout {
+                height: 20px;
+                spacing: 6px;
+                RhineChip { label: "CLOUD"; dark: root.dark_theme; }
+                Rectangle {
+                    y: (parent.height - 5px) / 2;
+                    width: 5px;
+                    height: 5px;
+                    background: root.cloud_busy ? root.c-orange : root.c-lime;
+                    opacity: root.cloud_busy ? (root.pulse ? 1.0 : 0.35) : 1.0;
+                }
+                Text {
+                    font-weight: root.text_weight;
+                    height: parent.height;
+                    text: "DEEPSEEK";
+                    color: root.c-ink-soft;
+                    font-family: "Bahnschrift";
+                    font-size: 9px;
+                    letter-spacing: 0.5px;
+                    vertical-alignment: center;
+                }
+                Text {
+                    visible: root.cloud_busy;
+                    height: parent.height;
+                    text: "CLOUD ACTIVE";
+                    color: root.c-orange-text;
+                    font-family: "Cascadia Mono";
+                    font-size: 7.5px;
+                    font-weight: 600;
+                    letter-spacing: 0.8px;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Text {
+                    font-weight: root.text_weight;
+                    height: parent.height;
+                    text: "API";
+                    color: root.c-muted;
+                    font-family: "Cascadia Mono";
+                    font-size: 8px;
+                    letter-spacing: 0.8px;
+                    vertical-alignment: center;
+                }
+            }
+
+            // ---- Cloud result ----
+            // Same workaround as the source card: no rounded clip layer.
+            Rectangle {
+                height: 94px;
+                background: root.c-panel;
+                border-width: 1px;
+                border-color: root.c-line;
+                border-radius: 2px;
+
+                Rectangle {
+                    x: 0;
+                    y: (parent.height - 1px) * root.scan;
+                    width: 100%;
+                    height: 1px;
+                    background: root.c-orange;
+                    opacity: 0.07;
+                }
+
+                FlatTextEdit {
+                    x: 10px;
+                    y: 8px;
+                    width: parent.width - 20px;
+                    height: parent.height - 38px;
+                    text <=> root.cloud_text;
+                    wrap: word-wrap;
+                    placeholder: "云端翻译结果（可编辑）";
+                    font_family: root.ui_font;
+                    font_weight: root.text_weight;
+                    font_size: root.dark_theme ? 12.5px : 12px;
+                    text_color: root.c-ink;
+                    placeholder_color: root.c-muted;
+                    selection_bg: root.c-orange-color;
+                    selection_fg: #111214;
+                }
+                Rectangle {
+                    x: 10px;
+                    y: parent.height - 30px;
+                    width: parent.width - 20px;
+                    height: 1px;
+                    background: root.c-line;
+                }
+                IconButton {
+                    x: 6px;
+                    y: parent.height - 28px;
+                    icon: @image-url("../assets/icons/copy.svg");
+                    icon_color: root.c-ink-soft;
+                    icon_hover_color: root.c-orange;
+                    hover_bg: root.c-panel2;
+                    clicked => { root.copy_cloud(); }
+                }
+                Text {
+                    font-weight: root.text_weight;
+                    x: 34px;
+                    y: parent.height - 28px;
+                    height: 24px;
+                    text: "CLOUD BUFFER";
+                    color: root.c-muted;
+                    font-family: "Cascadia Mono";
+                    font-size: 7.5px;
+                    letter-spacing: 0.9px;
+                    vertical-alignment: center;
+                }
+                RhineButton {
+                    x: parent.width - 100px;
+                    y: parent.height - 30px;
+                    width: 88px;
+                    height: 24px;
+                    label: "TRANSLATE";
+                    primary: true;
+                    dark: root.dark_theme;
+                    clicked => { root.cloud_translate(); }
+                }
+            }
+
+            // ---- Status rail ----
+            Rectangle {
+                height: 1px;
+                background: root.c-line;
+            }
+            HorizontalLayout {
+                height: 16px;
+                spacing: 6px;
+                Rectangle {
+                    y: (parent.height - 5px) / 2;
+                    width: 5px;
+                    height: 5px;
+                    background: root.any_busy ? root.c-orange : root.c-lime;
+                    opacity: root.any_busy ? (root.pulse ? 1.0 : 0.35) : 1.0;
+                }
+                Text {
+                    font-weight: root.text_weight;
+                    height: parent.height;
+                    horizontal-stretch: 1;
+                    text: root.status;
+                    color: root.c-ink-soft;
+                    font-size: 9px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                Text {
+                    height: parent.height;
+                    text: root.any_busy ? "LINK BUSY" : "SYS ONLINE";
+                    color: root.any_busy ? root.c-orange-text : root.c-muted;
+                    font-family: "Cascadia Mono";
+                    font-size: 7.5px;
+                    font-weight: 600;
+                    letter-spacing: 0.9px;
+                    vertical-alignment: center;
+                }
+            }
+
+            }
+            Rectangle {
+                width: root.page_inset;
+                height: 100%;
+                background: transparent;
+            }
+        }
+    }
+
+    // ---- System configuration page (replaces the small settings popup) ----
+    if root.show_settings : SettingsPage {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        dark_theme: root.dark_theme;
+        orbit_angle: root.orbit_angle;
+        page_inset: root.page_inset;
+        text_weight: root.text_weight;
+        hotkey_text: root.hotkey_text;
+        local_model_info: root.local_model_info;
+        edit_hotkey <=> root.edit_hotkey;
+        edit_deepseek_key <=> root.edit_deepseek_key;
+        edit_deepseek_model <=> root.edit_deepseek_model;
+        edit_wrap <=> root.edit_wrap;
+        edit_auto_copy <=> root.edit_auto_copy;
+        edit_follow_system <=> root.edit_follow_system;
+        edit_hide_on_click <=> root.edit_hide_on_click;
+        edit_debug <=> root.edit_debug;
+        drag_start => { root.drag_start(); }
+        drag_move => { root.drag_move(); }
+        drag_end => { root.drag_end(); }
+        close_settings => { root.close_settings(); }
+        save_settings => { root.save_settings(); }
+        cancel_settings => { root.cancel_settings(); }
+        quit_app => { root.quit_app(); }
+        open_model_link => { root.open_model_link(); }
+        open_model_folder => { root.open_model_folder(); }
+    }
+}

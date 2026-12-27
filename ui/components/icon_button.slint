@@ -1,0 +1,38 @@
+import { Palette } from "std-widgets.slint";
+
+export component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <length> icon_size: 15px;
+    in property <brush> icon_color: Palette.foreground;
+    in property <brush> icon_hover_color: root.icon_color;
+    in property <brush> hover_bg: transparent;
+    in property <bool> danger: false;
+    in property <brush> danger_color: #C5432C;
+    callback clicked();
+
+    width: 26px;
+    height: 26px;
+    border-radius: 0px;
+    background: touch.pressed ? root.icon_color.transparentize(0.84) : (touch.has_hover ? root.hover_bg : transparent);
+    border-width: 1px;
+    border-color: touch.has_hover ? root.icon_color.transparentize(0.72) : transparent;
+    animate background { duration: 140ms; }
+    animate border-color { duration: 140ms; }
+
+    Image {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: root.icon_size;
+        height: root.icon_size;
+        source: root.icon;
+        colorize: root.danger && (touch.has_hover || touch.pressed)
+            ? root.danger_color
+            : ((touch.has_hover || touch.pressed) ? root.icon_hover_color : root.icon_color);
+        opacity: touch.pressed ? 0.55 : 1.0;
+    }
+
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+        mouse-cursor: pointer;
+    }
+}

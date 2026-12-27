@@ -1,0 +1,27 @@
+// ---- Tray icon ----
+export component TrayIcon inherits SystemTrayIcon {
+    icon: @image-url("../assets/logo.png");
+    tooltip: "HyWoA 翻译";
+    title: "HyWoA";
+    in-out property <string> hotkey_text: "Alt+F";
+
+    callback quit();
+    callback show_window();
+
+    clicked => { root.show_window(); }
+
+    Menu {
+        MenuItem {
+            title: "显示窗口";
+            activated => { show_window(); }
+        }
+        MenuItem {
+            title: "快捷键 " + root.hotkey_text;
+            enabled: false;
+        }
+        MenuItem {
+            title: "退出";
+            activated => { quit(); }
+        }
+    }
+}

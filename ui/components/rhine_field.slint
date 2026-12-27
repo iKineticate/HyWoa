@@ -1,0 +1,38 @@
+import { FlatTextEdit } from "flat_text_edit.slint";
+
+export component RhineField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder: "";
+    in property <bool> password: false;
+    in property <bool> dark: false;
+    out property <bool> focused: editor.focused;
+
+    height: 30px;
+    background: root.dark ? #101619 : #FEFDFB;
+    border-width: 1px;
+    border-radius: 2px;
+    border-color: editor.focused
+        ? (root.dark ? #FF7B2E : #FF7B00)
+        : (root.dark ? #2B3639 : #C9C5BC);
+    animate border-color { duration: 140ms; }
+
+    editor := FlatTextEdit {
+        x: 8px;
+        y: 1px;
+        width: parent.width - 16px;
+        height: parent.height - 2px;
+        text <=> root.text;
+        placeholder: root.placeholder;
+        password: root.password;
+        single_line: true;
+        wrap: no-wrap;
+        font_size: 11px;
+        pad: 6px;
+        font_family: root.dark ? "HarmonyOS Sans SC" : "Microsoft YaHei UI";
+        font_weight: root.dark ? 500 : 400;
+        text_color: root.dark ? #ECEFEA : #111214;
+        placeholder_color: root.dark ? #7C8886 : #8C877E;
+        selection_bg: root.dark ? #FF7B2E : #FF7B00;
+        selection_fg: #111214;
+    }
+}

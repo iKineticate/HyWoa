@@ -1,0 +1,53 @@
+export component RhineToggle inherits Rectangle {
+    in-out property <bool> checked;
+    in property <string> label;
+    in property <bool> dark: false;
+
+    height: 24px;
+    background: transparent;
+
+    label_text := Text {
+        x: 0;
+        y: 0;
+        width: parent.width - 38px;
+        height: parent.height;
+        text: root.label;
+        color: touch.has_hover
+            ? (root.dark ? #F3F6F2 : #111214)
+            : (root.dark ? #C8D1CD : #3D423E);
+        font-size: 10px;
+        font-weight: root.dark ? 500 : 400;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    Rectangle {
+        x: parent.width - 30px;
+        y: (parent.height - 14px) / 2;
+        width: 28px;
+        height: 14px;
+        border-radius: 1px;
+        border-width: 1px;
+        border-color: root.checked
+            ? (root.dark ? #FF7B2E : #FF7B00)
+            : (root.dark ? #384548 : #C5C0B6);
+        background: root.checked
+            ? (root.dark ? #FF7B2E : #FF7B00)
+            : (root.dark ? #202A2E : #DFDBD2);
+
+        Rectangle {
+            x: root.checked ? 15px : 3px;
+            y: 2px;
+            width: 10px;
+            height: 10px;
+            background: root.checked
+                ? #111214
+                : (root.dark ? #95A19E : #8B857B);
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.checked = !root.checked; }
+    }
+}
