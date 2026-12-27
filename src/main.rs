@@ -3,6 +3,7 @@
 slint::include_modules!();
 
 mod sdk;
+mod broker;
 mod single_instance;
 mod text_drop;
 
@@ -1006,14 +1007,18 @@ fn place_window_near_cursor(ui: &MainWindow) {
 }
 
 /// 第二个实例启动时，把已经在运行的窗口叫出来。
-fn activate_existing_window() {
-    let found = unsafe {
+fn existing_main_window() -> Option<HWND> {
+    unsafe {
         FindWindowW(PCWSTR::null(), w!("HyWoA")).or_else(|_| {
             // 隐藏时改按窗口类查找。
             FindWindowW(w!("Window Class"), w!("HyWoA"))
         })
-    };
-    if let Ok(h) = found {
+        .ok()
+    }
+}
+
+fn activate_existing_window() {
+    if let Some(h) = existing_main_window() {
         unsafe {
             let _ = ShowWindow(h, SW_SHOW);
             let _ = SetForegroundWindow(h);
@@ -1045,6 +1050,37 @@ fn show_and_focus(ui: &MainWindow) {
             }
         }
     }
+}
+
+/// Asks Windows to start a second, elevated instance of HyWoA.  That instance
+/// owns the single-instance mutex and the selected-text broker, then starts the
+/// ordinary-permission UI.  Returns true when the elevated instance was
+/// actually launched; a canceled UAC prompt returns false.
+fn request_elevated_broker() -> bool {
+    let exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(error) => {
+            log_line(&format!("launcher: cannot locate executable: {error}"));
+            return false;
+        }
+    };
+    let verb: Vec<u16> = "runas".encode_utf16().chain(std::iter::once(0)).collect();
+    let exe: Vec<u16> = exe
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            PCWSTR(verb.as_ptr()),
+            PCWSTR(exe.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    (result.0 as isize) > 32
 }
 
 fn apply_topmost(ui: &MainWindow, pinned: bool) {
@@ -1155,8 +1191,8 @@ fn run_selection_translate(tx: mpsc::Sender<UiEvent>, cfg: Arc<Mutex<Config>>) {
         let selected = if let Ok(t) = std::env::var("HYWOA_TEST_TEXT") {
             t
         } else {
-            match on_selected_text::get_selected_text() {
-                Ok(t) => t.trim().to_string(),
+            match capture_current_selection() {
+                Ok(t) => t,
                 Err(e) => {
                     log_line(&format!("get_selected_text err: {e}"));
                     let _ = tx.send(UiEvent::ShowWindowAtCursor);
@@ -1184,54 +1220,36 @@ fn run_selection_translate(tx: mpsc::Sender<UiEvent>, cfg: Arc<Mutex<Config>>) {
     });
 }
 
-// ---- 程序入口 ----
-
-/// 保证进程启动时带有 GGML_HEXAGON_OPPOLL；需要重新拉起自身时返回 false。
-fn relaunch_with_hexagon_env() -> bool {
-    if std::env::var_os("GGML_HEXAGON_OPPOLL").is_some() {
-        return true; // 已经带着环境变量（自己就是子进程，或用户手动设了）
+/// Reads the current selection.  The normal path asks the elevated broker, so
+/// selections inside administrator programs are readable even though the UI
+/// itself runs at medium integrity for drag-and-drop.  If the broker is absent
+/// (for example during a local debug run), fall back to in-process capture.
+fn capture_current_selection() -> Result<String, String> {
+    if let Some(pipe) = broker::broker_pipe_name() {
+        match broker::request_selected_text(&pipe) {
+            Ok(text) => {
+                let text = text.trim().to_string();
+                log_line(&format!(
+                    "broker capture ok: {} chars",
+                    text.chars().count()
+                ));
+                return Ok(text);
+            }
+            Err(error) => {
+                log_line(&format!(
+                    "broker capture failed: {error}; falling back to local capture"
+                ));
+            }
+        }
     }
-    if std::env::var_os("HYWOA_RELAUNCHED").is_some() {
-        return true; // 防止意外循环
-    }
-    let exe = match std::env::current_exe() {
-        Ok(e) => e,
-        Err(_) => return true,
-    };
-    let mut cmd = Command::new(exe);
-    cmd.env("GGML_HEXAGON_OPPOLL", "0")
-        .env("HYWOA_RELAUNCHED", "1");
-    cmd.spawn().is_err()
+    on_selected_text::get_selected_text()
+        .map(|text| text.trim().to_string())
+        .map_err(|error| error.to_string())
 }
 
-fn main() -> Result<(), slint::PlatformError> {
-    if !relaunch_with_hexagon_env() {
-        return Ok(());
-    }
+// ---- 程序入口 ----
 
-    // 让 HTP 后端睡眠等待，降低 CPU 占用。正常路径由重新拉起的子进程继承
-    // 该变量；如果重拉失败或绕过了重拉，在启动任何线程前在这里兜底设置。
-    if std::env::var_os("GGML_HEXAGON_OPPOLL").is_none() {
-        // SAFETY: 此处尚未创建 Slint 窗口或任何工作线程，没有并发访问环境变量。
-        unsafe { std::env::set_var("GGML_HEXAGON_OPPOLL", "0"); }
-    }
-
-    // 先加载配置，DEBUG 日志开关从这里生效。
-    let cfg = Arc::new(Mutex::new(load_config()));
-    set_debug_logging(cfg.lock().unwrap().debug_mode);
-    log_line("app start");
-    log_line(&format!("integrity={:?}", integrity_level()));
-
-    // 单实例：已有实例在跑就唤醒它的窗口并退出
-    let _single_instance = match SingleInstance::new() {
-        Ok(instance) => instance,
-        Err(e) => {
-            log_line(&format!("single-instance: {e}"));
-            activate_existing_window();
-            return Ok(());
-        }
-    };
-
+fn run_ui(cfg: Arc<Mutex<Config>>) -> Result<(), slint::PlatformError> {
     let (tx, rx) = mpsc::channel::<UiEvent>();
     let rx = Rc::new(RefCell::new(rx));
     let pending_hotkey: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
@@ -1846,6 +1864,15 @@ fn main() -> Result<(), slint::PlatformError> {
             let _ = tx.send(UiEvent::HotkeyPressed);
         });
     }
+    // 测试用：只触发热键，不绕过选中文本读取。配合管理员进程中的
+    // HYWOA_TEST_BROKER_SELECTION_TEXT 可以验证完整的分工链路。
+    if std::env::var_os("HYWOA_TEST_HOTKEY").is_some() {
+        let tx = tx.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(1500));
+            let _ = tx.send(UiEvent::HotkeyPressed);
+        });
+    }
     // 测试用：模拟一次文本拖入，验证替换原文与自动翻译链路。
     if let Ok(text) = std::env::var("HYWOA_TEST_DROPPED_TEXT") {
         if !text.trim().is_empty() {
@@ -1888,4 +1915,88 @@ fn main() -> Result<(), slint::PlatformError> {
 
     // 启动时只驻留托盘，窗口保持隐藏。
     slint::run_event_loop()
+}
+
+fn main() -> Result<(), slint::PlatformError> {
+    // The visible UI runs at medium integrity so Windows lets other ordinary
+    // programs drop text into it.  The elevated process that started it stays
+    // alive as a capture broker.
+    let ui_child = broker::is_ui_child();
+    let elevated = broker::is_process_elevated();
+
+    // Keep the HTP backend asleep through the whole process tree.  The UI child
+    // inherits this value, so it does not need a self-relaunch.
+    if std::env::var_os(broker::HEXAGON_ENV).is_none() {
+        // SAFETY: no window or worker thread exists yet.
+        unsafe { std::env::set_var(broker::HEXAGON_ENV, "0"); }
+    }
+
+    let cfg = Arc::new(Mutex::new(load_config()));
+    set_debug_logging(cfg.lock().unwrap().debug_mode);
+
+    // Release starts asInvoker so the same executable is allowed to run at
+    // medium integrity.  Before showing any UI, ask UAC for the elevated broker
+    // instance.  That instance owns the mutex and launches this UI child.
+    if !ui_child
+        && !elevated
+        && !cfg!(debug_assertions)
+        && std::env::var_os("HYWOA_NO_ELEVATE").is_none()
+    {
+        if existing_main_window().is_some() {
+            activate_existing_window();
+            log_line("launcher: activated the existing UI window");
+            return Ok(());
+        }
+        log_line("launcher: requesting elevation for the privileged broker");
+        if request_elevated_broker() {
+            log_line("launcher: elevated broker requested; exiting");
+            return Ok(());
+        }
+        log_line(
+            "launcher: elevation was canceled or unavailable; starting the UI without the admin broker",
+        );
+    }
+
+    if ui_child || !elevated {
+        if ui_child {
+            // Do not let helpers spawned by the UI inherit UI-only mode.
+            // SAFETY: no threads or Slint objects exist yet in this process.
+            unsafe { std::env::remove_var(broker::UI_CHILD_ENV); }
+        } else {
+            // Debug builds (and any deliberately non-elevated launch) run the
+            // UI directly.  Selected-text capture then has the same integrity
+            // as before; Release launched normally uses the broker path below.
+            // SAFETY: no threads or Slint objects exist yet in this process.
+            unsafe { std::env::remove_var(broker::BROKER_PIPE_ENV); }
+        }
+        log_line(if ui_child {
+            "app start (ui child)"
+        } else {
+            "app start (direct ui)"
+        });
+        log_line(&format!("ui role: integrity={:?}", integrity_level()));
+        return run_ui(cfg);
+    }
+
+    log_line("app start (privileged broker)");
+    log_line(&format!("broker role: integrity={:?}", integrity_level()));
+
+    // 单实例：已有实例在跑就唤醒它的窗口并退出。互斥量由常驻的 broker
+    // 持有，UI 子进程不再次创建，才能正常完成这个分工。
+    let _single_instance = match SingleInstance::new() {
+        Ok(instance) => instance,
+        Err(e) => {
+            log_line(&format!("single-instance: {e}"));
+            activate_existing_window();
+            return Ok(());
+        }
+    };
+
+    match broker::run() {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            log_line(&format!("broker failed: {error:#}"));
+            Err(slint::PlatformError::Other(error.to_string()))
+        }
+    }
 }
