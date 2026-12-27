@@ -4,6 +4,12 @@
 
 **Windows 11 ARM64 本地 NPU 划词翻译工具**
 
+<p align="center">
+  <img src="screenshots/light.png" width="360" alt="HyWoA 浅色主题界面">
+  <img src="screenshots/dark.png" width="360" alt="HyWoA 深色主题界面">
+</p>
+<p align="center"><sub>界面预览（演示数据）：浅色主题 / 深色主题</sub></p>
+
 ## 普通用户使用
 
 ### 这是什么
@@ -102,7 +108,7 @@ HyWoA 是一款 Windows 11 ARM64 划词翻译工具。在任意程序里选中�
 ```text
 src/        Rust 源码
 ui/         Slint 界面源码
-assets/     软件图标、界面 SVG、hywoa.manifest 与 hywoa.rc
+assets/     软件图标、界面 SVG、README 截图、hywoa.manifest 与 hywoa.rc
 sdk/        运行时 SDK（geniex.dll + llama_cpp）
 build.ps1   构建并同步运行时目录
 build.cmd   build.ps1 的 CMD 包装
