@@ -4,6 +4,7 @@ export component TrayIcon inherits SystemTrayIcon {
     tooltip: "HyWoA 翻译";
     title: "HyWoA";
     in-out property <string> hotkey_text: "Alt+F";
+    in-out property <string> screenshot_hotkey_text: "Alt+G";
 
     callback quit();
     callback show_window();
@@ -17,6 +18,10 @@ export component TrayIcon inherits SystemTrayIcon {
         }
         MenuItem {
             title: "快捷键 " + root.hotkey_text;
+            enabled: false;
+        }
+        MenuItem {
+            title: "截图翻译 " + root.screenshot_hotkey_text;
             enabled: false;
         }
         MenuItem {

@@ -9,8 +9,8 @@ import { SettingsPage } from "settings_page.slint";
 export component MainWindow inherits Window {
     title: "HyWoA";
     icon: @image-url("../assets/logo.png");
-    width: 400px;
-    height: 560px;
+    width: 340px;
+    height: 400px;
     background: root.c-bg;
     no-frame: true;
     default-font-family: root.ui_font;
@@ -21,18 +21,16 @@ export component MainWindow inherits Window {
     in-out property <bool> auto_copy: true;
     in-out property <bool> show_settings: false;
     in-out property <bool> local_busy: false;
-    in-out property <bool> cloud_busy: false;
     in-out property <string> selected_text: "";
     in-out property <string> local_text: "";
     in-out property <string> local_speed: "";
-    in-out property <string> cloud_text: "";
     in-out property <string> status: "就绪";
     in-out property <string> hotkey_text: "Alt+F";
+    in-out property <string> screenshot_hotkey_text: "Alt+G";
     in-out property <string> local_model_label: "未找到模型";
     in-out property <string> local_model_info: "未找到本地模型";
     in-out property <string> edit_hotkey: "";
-    in-out property <string> edit_deepseek_key: "";
-    in-out property <string> edit_deepseek_model: "";
+    in-out property <string> edit_screenshot_hotkey: "";
     in-out property <bool> edit_wrap: true;
     in-out property <bool> edit_auto_copy: true;
     in-out property <length> local_scroll_y: 0px;
@@ -50,8 +48,6 @@ export component MainWindow inherits Window {
     callback toggle_pin();
     callback close_clicked();
     callback copy_local();
-    callback copy_cloud();
-    callback cloud_translate();
     callback translate_manual();
     callback open_settings();
     callback close_settings();
@@ -98,7 +94,7 @@ export component MainWindow inherits Window {
     // One slow orbit rotation every 60 seconds; the orbital layer is a
     // transparent 320x320 SVG centred on the original orbit centre (330,96).
     property <angle> orbit_angle: (Math.mod(root.tick, 1000) * 0.36) * 1deg;
-    property <bool> any_busy: root.local_busy || root.cloud_busy;
+    property <bool> any_busy: root.local_busy;
 
     // Existing std-widget palette sync for scrollbars and context menus.
     property <int> applied_theme: -1;
@@ -153,14 +149,16 @@ export component MainWindow inherits Window {
 
         // Title bar / brand rail
         Rectangle {
-            height: 72px;
+            height: 60px;
             background: transparent;
 
             TouchArea {
                 x: 0;
                 y: 0;
-                width: 270px;
-                height: 70px;
+                // Keep the drag area clear of the window buttons on narrow
+                // layouts so the buttons stay easy to click.
+                width: root.width - root.page_inset - 116px;
+                height: 58px;
                 pointer-event(ev) => {
                     if (ev.kind == PointerEventKind.down) {
                         root.drag_start();
@@ -174,7 +172,7 @@ export component MainWindow inherits Window {
 
             Rectangle {
                 x: root.page_inset;
-                y: 16px;
+                y: 10px;
                 width: 40px;
                 height: 40px;
                 background: root.c-orange;
@@ -189,7 +187,7 @@ export component MainWindow inherits Window {
 
             title_text := Text {
                 x: root.page_inset + 50px;
-                y: 6px;
+                y: 2px;
                 text: "HYWOA";
                 color: root.c-ink;
                 font-family: "Bahnschrift";
@@ -199,7 +197,7 @@ export component MainWindow inherits Window {
             }
             Rectangle {
                 x: title_text.x + title_text.preferred-width + 3px;
-                y: 30px;
+                y: 26px;
                 width: 5px;
                 height: 5px;
                 background: root.c-orange;
@@ -207,7 +205,7 @@ export component MainWindow inherits Window {
             Text {
                 font-weight: root.text_weight;
                 x: root.page_inset + 51px;
-                y: 44px;
+                y: 38px;
                 text: "RHINE LAB // TRANSLATION TERMINAL";
                 color: root.c-muted;
                 font-family: "Cascadia Mono";
@@ -217,7 +215,7 @@ export component MainWindow inherits Window {
 
             HorizontalLayout {
                 x: root.width - root.page_inset - 112px;
-                y: 16px;
+                y: 10px;
                 width: 112px;
                 height: 28px;
                 spacing: 2px;
@@ -264,14 +262,14 @@ export component MainWindow inherits Window {
 
             Rectangle {
                 x: root.page_inset;
-                y: 69px;
+                y: 57px;
                 width: root.width - 2 * root.page_inset;
                 height: 1px;
                 background: root.c-line;
             }
             Rectangle {
                 x: root.page_inset;
-                y: 67px;
+                y: 55px;
                 width: 24px;
                 height: 2px;
                 background: root.c-orange;
@@ -282,7 +280,7 @@ export component MainWindow inherits Window {
         // frame exactly like the header rail and the settings page.
         HorizontalLayout {
             width: root.width;
-            height: root.height - 98px;
+            height: root.height - 86px;
             spacing: 0;
 
             Rectangle {
@@ -314,13 +312,14 @@ export component MainWindow inherits Window {
                 Rectangle { horizontal-stretch: 1; }
                 Text {
                     height: parent.height;
-                    text: root.hotkey_text;
+                    text: root.hotkey_text + " / " + root.screenshot_hotkey_text;
                     color: root.c-orange-text;
                     font-family: "Cascadia Mono";
                     font-size: 8px;
                     font-weight: 600;
                     letter-spacing: 0.8px;
                     vertical-alignment: center;
+                    overflow: elide;
                 }
             }
 
@@ -329,7 +328,7 @@ export component MainWindow inherits Window {
             // rounded clip when their bounding box changes (the moving scan
             // line).  FlatTextEdit clips its own content, so this is safe.
             Rectangle {
-                height: 98px;
+                height: 84px;
                 background: root.c-panel;
                 border-width: 1px;
                 border-color: root.c-line;
@@ -346,15 +345,18 @@ export component MainWindow inherits Window {
 
                 FlatTextEdit {
                     x: 10px;
-                    y: 8px;
+                    y: 6px;
                     width: parent.width - 20px;
-                    height: parent.height - 42px;
+                    height: parent.height - 40px;
+                    // Compact inner padding keeps two readable lines at the
+                    // larger text size.
+                    pad: 2px;
                     text <=> root.selected_text;
                     wrap: word-wrap;
-                    placeholder: "按 " + root.hotkey_text + " 翻译选中文字，或拖拽文本到窗口";
+                    placeholder: "按 " + root.hotkey_text + " 划词，按 " + root.screenshot_hotkey_text + " 截图翻译，或拖拽文本到窗口";
                     font_family: root.ui_font;
                     font_weight: root.text_weight;
-                    font_size: root.dark_theme ? 12.5px : 12px;
+                    font_size: root.dark_theme ? 14.5px : 14px;
                     text_color: root.c-ink;
                     placeholder_color: root.c-muted;
                     selection_bg: root.c-orange-color;
@@ -482,11 +484,16 @@ export component MainWindow inherits Window {
                     y: 10px;
                     width: parent.width - 24px;
                     height: parent.height - 38px;
+                    // Reclaim some vertical space for the text now that the
+                    // result panel is shorter.
+                    pad: 6px;
                     text <=> root.local_text;
                     wrap: root.wrap_enabled ? word-wrap : no-wrap;
                     content-y <=> root.local_scroll_y;
                     placeholder: "本地翻译结果（可编辑）";
-                    font_family: "Microsoft YaHei UI";
+                    font_family: root.ui_font;
+                    font_weight: root.text_weight;
+                    font_size: root.dark_theme ? 14.5px : 14px;
                     text_color: root.c-ink;
                     placeholder_color: root.c-muted;
                     selection_bg: root.c-orange-color;
@@ -514,7 +521,7 @@ export component MainWindow inherits Window {
                             text: root.local_text;
                             wrap: word-wrap;
                             font-family: root.ui_font;
-                            font-size: root.dark_theme ? 12.5px : 12px;
+                            font-size: root.dark_theme ? 14.5px : 14px;
                             font-weight: root.text_weight;
                             color: root.c-ink;
                         }
@@ -562,126 +569,6 @@ export component MainWindow inherits Window {
                     vertical-alignment: center;
                 }
                 }
-
-            // ---- Cloud header ----
-            HorizontalLayout {
-                height: 20px;
-                spacing: 6px;
-                RhineChip { label: "CLOUD"; dark: root.dark_theme; }
-                Rectangle {
-                    y: (parent.height - 5px) / 2;
-                    width: 5px;
-                    height: 5px;
-                    background: root.cloud_busy ? root.c-orange : root.c-lime;
-                    opacity: root.cloud_busy ? (root.pulse ? 1.0 : 0.35) : 1.0;
-                }
-                Text {
-                    font-weight: root.text_weight;
-                    height: parent.height;
-                    text: "DEEPSEEK";
-                    color: root.c-ink-soft;
-                    font-family: "Bahnschrift";
-                    font-size: 9px;
-                    letter-spacing: 0.5px;
-                    vertical-alignment: center;
-                }
-                Text {
-                    visible: root.cloud_busy;
-                    height: parent.height;
-                    text: "CLOUD ACTIVE";
-                    color: root.c-orange-text;
-                    font-family: "Cascadia Mono";
-                    font-size: 7.5px;
-                    font-weight: 600;
-                    letter-spacing: 0.8px;
-                    vertical-alignment: center;
-                }
-                Rectangle { horizontal-stretch: 1; }
-                Text {
-                    font-weight: root.text_weight;
-                    height: parent.height;
-                    text: "API";
-                    color: root.c-muted;
-                    font-family: "Cascadia Mono";
-                    font-size: 8px;
-                    letter-spacing: 0.8px;
-                    vertical-alignment: center;
-                }
-            }
-
-            // ---- Cloud result ----
-            // Same workaround as the source card: no rounded clip layer.
-            Rectangle {
-                height: 94px;
-                background: root.c-panel;
-                border-width: 1px;
-                border-color: root.c-line;
-                border-radius: 2px;
-
-                Rectangle {
-                    x: 0;
-                    y: (parent.height - 1px) * root.scan;
-                    width: 100%;
-                    height: 1px;
-                    background: root.c-orange;
-                    opacity: 0.07;
-                }
-
-                FlatTextEdit {
-                    x: 10px;
-                    y: 8px;
-                    width: parent.width - 20px;
-                    height: parent.height - 38px;
-                    text <=> root.cloud_text;
-                    wrap: word-wrap;
-                    placeholder: "云端翻译结果（可编辑）";
-                    font_family: root.ui_font;
-                    font_weight: root.text_weight;
-                    font_size: root.dark_theme ? 12.5px : 12px;
-                    text_color: root.c-ink;
-                    placeholder_color: root.c-muted;
-                    selection_bg: root.c-orange-color;
-                    selection_fg: #111214;
-                }
-                Rectangle {
-                    x: 10px;
-                    y: parent.height - 30px;
-                    width: parent.width - 20px;
-                    height: 1px;
-                    background: root.c-line;
-                }
-                IconButton {
-                    x: 6px;
-                    y: parent.height - 28px;
-                    icon: @image-url("../assets/icons/copy.svg");
-                    icon_color: root.c-ink-soft;
-                    icon_hover_color: root.c-orange;
-                    hover_bg: root.c-panel2;
-                    clicked => { root.copy_cloud(); }
-                }
-                Text {
-                    font-weight: root.text_weight;
-                    x: 34px;
-                    y: parent.height - 28px;
-                    height: 24px;
-                    text: "CLOUD BUFFER";
-                    color: root.c-muted;
-                    font-family: "Cascadia Mono";
-                    font-size: 7.5px;
-                    letter-spacing: 0.9px;
-                    vertical-alignment: center;
-                }
-                RhineButton {
-                    x: parent.width - 100px;
-                    y: parent.height - 30px;
-                    width: 88px;
-                    height: 24px;
-                    label: "TRANSLATE";
-                    primary: true;
-                    dark: root.dark_theme;
-                    clicked => { root.cloud_translate(); }
-                }
-            }
 
             // ---- Status rail ----
             Rectangle {
@@ -740,10 +627,10 @@ export component MainWindow inherits Window {
         page_inset: root.page_inset;
         text_weight: root.text_weight;
         hotkey_text: root.hotkey_text;
+        screenshot_hotkey_text: root.screenshot_hotkey_text;
         local_model_info: root.local_model_info;
         edit_hotkey <=> root.edit_hotkey;
-        edit_deepseek_key <=> root.edit_deepseek_key;
-        edit_deepseek_model <=> root.edit_deepseek_model;
+        edit_screenshot_hotkey <=> root.edit_screenshot_hotkey;
         edit_wrap <=> root.edit_wrap;
         edit_auto_copy <=> root.edit_auto_copy;
         edit_follow_system <=> root.edit_follow_system;

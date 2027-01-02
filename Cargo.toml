@@ -8,6 +8,12 @@ slint = { version = "1.19.1", features = ["raw-window-handle-06"] }
 raw-window-handle = "0.6.2"
 on-selected-text = "0.1.6"
 arboard = "3.7.0"
+paddleocr_rs_onnx = "0.2.8"
+image = "0.25"
+log = "0.4"
+# ONNX Runtime is statically linked; the aarch64 Windows Pyke package is the
+# DirectML distro, but the OCR worker explicitly requests the CPU provider.
+ort = { version = "=2.0.0-rc.15", features = ["download-binaries", "copy-dylibs", "lax-feature-matching"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
@@ -26,6 +32,7 @@ windows = { version = "0.101.0", features = [
     "Win32_Globalization",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
+    "Win32_UI_HiDpi",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_System_Registry",

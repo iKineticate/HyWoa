@@ -6,6 +6,8 @@ mod sdk;
 mod broker;
 mod single_instance;
 mod text_drop;
+mod ocr;
+mod screenshot;
 
 pub const APP_NAME: &str = "HyWoA";
 
@@ -90,29 +92,11 @@ impl Default for LocalConfig {
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
-struct CloudConfig {
-    #[serde(default = "default_cloud_url")]
-    base_url: String,
-    #[serde(default = "default_cloud_model")]
-    model: String,
-    #[serde(default)]
-    api_key: String,
-}
-
-impl Default for CloudConfig {
-    fn default() -> Self {
-        Self {
-            base_url: default_cloud_url(),
-            model: default_cloud_model(),
-            api_key: String::new(),
-        }
-    }
-}
-
-#[derive(Clone, Serialize, Deserialize, Debug)]
 struct Config {
     #[serde(default = "default_hotkey")]
     hotkey: String,
+    #[serde(default = "default_screenshot_hotkey")]
+    screenshot_hotkey: String,
     #[serde(default = "default_true")]
     auto_copy: bool,
     #[serde(default)]
@@ -127,14 +111,13 @@ struct Config {
     debug_mode: bool,
     #[serde(default)]
     local: LocalConfig,
-    #[serde(default)]
-    cloud: CloudConfig,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
             hotkey: default_hotkey(),
+            screenshot_hotkey: default_screenshot_hotkey(),
             auto_copy: true,
             pinned: true,
             wrap_enabled: true,
@@ -142,13 +125,15 @@ impl Default for Config {
             hide_on_click_outside: false,
             debug_mode: false,
             local: LocalConfig::default(),
-            cloud: CloudConfig::default(),
         }
     }
 }
 
 fn default_hotkey() -> String {
     "Alt+F".into()
+}
+fn default_screenshot_hotkey() -> String {
+    "Alt+G".into()
 }
 fn default_true() -> bool {
     true
@@ -282,12 +267,6 @@ fn default_geniex_exe() -> String {
     let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
     format!(r"{local}\GenieX CLI\geniex.exe")
 }
-fn default_cloud_url() -> String {
-    "https://api.deepseek.com".into()
-}
-fn default_cloud_model() -> String {
-    "deepseek-flash".into()
-}
 
 fn data_dir() -> PathBuf {
     static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -325,18 +304,45 @@ fn config_path() -> PathBuf {
 fn load_config() -> Config {
     let p = config_path();
     let existed = p.exists();
-    let mut c = fs::read_to_string(&p)
-        .ok()
+    let mut changed = !existed;
+    let raw = fs::read_to_string(&p).ok();
+    if let Some(text) = &raw {
+        if let Ok(value) =
+            serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}'))
+        {
+            // The cloud translation feature was removed.  Drop its stored
+            // settings (including any plaintext DeepSeek API key).
+            if value.get("cloud").is_some() {
+                changed = true;
+            }
+        }
+    }
+    let mut c = raw
+        .as_deref()
         .and_then(|s| serde_json::from_str::<Config>(s.trim_start_matches('\u{feff}')).ok())
         .unwrap_or_default();
-    // 旧配置里的 deepseek-chat / deepseek-reasoner 升级到当前模型名
-    if matches!(
-        c.cloud.model.as_str(),
-        "deepseek-chat" | "deepseek-reasoner"
-    ) {
-        c.cloud.model = default_cloud_model();
+    if parse_hotkey(&c.hotkey).is_err() {
+        c.hotkey = default_hotkey();
+        changed = true;
     }
-    if !existed {
+    if parse_hotkey(&c.screenshot_hotkey).is_err() {
+        c.screenshot_hotkey = default_screenshot_hotkey();
+        changed = true;
+    }
+    let main_combo = parse_hotkey(&c.hotkey).ok();
+    let screenshot_combo = parse_hotkey(&c.screenshot_hotkey).ok();
+    if main_combo.is_some() && main_combo == screenshot_combo {
+        // Preserve the selected-text hotkey unless it is the default screenshot
+        // hotkey, in which case keep the screenshot one and move selection back
+        // to Alt+F.
+        if main_combo == Some((MOD_ALT, SCREENSHOT_HOTKEY_VK)) {
+            c.hotkey = default_hotkey();
+        } else {
+            c.screenshot_hotkey = default_screenshot_hotkey();
+        }
+        changed = true;
+    }
+    if changed {
         save_config(&c);
     }
     c
@@ -382,6 +388,8 @@ fn log_line(msg: &str) {
 
 enum UiEvent {
     HotkeyPressed,
+    ScreenshotHotkey,
+    ScreenshotDone(Result<Option<String>, String>, bool),
     ShowWindowAtCursor,
     SystemTheme(bool),
     ClickOutside,
@@ -390,8 +398,6 @@ enum UiEvent {
     LocalBusy(bool),
     LocalStream(String),
     LocalResult(Result<String, String>, f64),
-    CloudBusy(bool),
-    CloudResult(Result<String, String>),
     Status(String),
 }
 
@@ -415,7 +421,6 @@ fn build_prompt(text: &str) -> String {
 
 fn request_chat_completion(
     url: &str,
-    api_key: Option<&str>,
     model: &str,
     prompt: &str,
     max_tokens: u32,
@@ -426,12 +431,9 @@ fn request_chat_completion(
         "max_tokens": max_tokens,
         "stream": false
     });
-    let mut req = ureq::post(url);
-    if let Some(key) = api_key {
-        let auth = format!("Bearer {key}");
-        req = req.header("Authorization", auth.as_str());
-    }
-    let mut res = req.send_json(body).map_err(|e| format!("请求失败：{e}"))?;
+    let mut res = ureq::post(url)
+        .send_json(body)
+        .map_err(|e| format!("请求失败：{e}"))?;
     let v: serde_json::Value = res
         .body_mut()
         .read_json()
@@ -454,21 +456,7 @@ fn translate_local(local: &LocalConfig, text: &str, max_tokens: u32) -> Result<S
         return sdk::translate(&local.model, &build_prompt(text), max_tokens);
     }
     let url = format!("{}/v1/chat/completions", local.url.trim_end_matches('/'));
-    request_chat_completion(&url, None, &local.model, &build_prompt(text), max_tokens)
-}
-
-fn translate_cloud(cloud: &CloudConfig, text: &str) -> Result<String, String> {
-    if cloud.api_key.trim().is_empty() {
-        return Err("未配置 DeepSeek API Key（右上角「设置」里填写）".into());
-    }
-    let url = format!("{}/chat/completions", cloud.base_url.trim_end_matches('/'));
-    request_chat_completion(
-        &url,
-        Some(cloud.api_key.trim()),
-        &cloud.model,
-        &build_prompt(text),
-        1024,
-    )
+    request_chat_completion(&url, &local.model, &build_prompt(text), max_tokens)
 }
 
 fn copy_to_clipboard(s: &str) -> Result<(), String> {
@@ -624,6 +612,8 @@ fn spawn_keep_alive(tx: mpsc::Sender<UiEvent>, cfg: Arc<Mutex<Config>>) {
 // ---- 全局热键 ----
 
 const HOTKEY_ID: i32 = 0x4857; // 'HW'
+const SCREENSHOT_HOTKEY_ID: i32 = 0x4858;
+const SCREENSHOT_HOTKEY_VK: u32 = 0x47; // G
 const MOD_ALT: u32 = 0x0001;
 const MOD_CONTROL: u32 = 0x0002;
 const MOD_SHIFT: u32 = 0x0004;
@@ -631,12 +621,40 @@ const MOD_WIN: u32 = 0x0008;
 const MOD_NOREPEAT: u32 = 0x4000;
 
 static HOTKEY_TX: OnceLock<mpsc::Sender<UiEvent>> = OnceLock::new();
-static HOOK_VK: AtomicU32 = AtomicU32::new(0);
-static HOOK_MODS: AtomicU32 = AtomicU32::new(0);
-/// 触发键已按下，用于吞掉自动重复和抬键。
-static HOOK_TRIGGER_DOWN: AtomicBool = AtomicBool::new(false);
-/// Win 组合需要在放行 Win-up 前注入伪 Ctrl，避免弹出开始菜单。
-static HOOK_MENU_MASK: AtomicBool = AtomicBool::new(false);
+
+struct HookState {
+    vk: AtomicU32,
+    mods: AtomicU32,
+    trigger_down: AtomicBool,
+    menu_mask: AtomicBool,
+}
+
+impl HookState {
+    const fn new() -> Self {
+        Self {
+            vk: AtomicU32::new(0),
+            mods: AtomicU32::new(0),
+            trigger_down: AtomicBool::new(false),
+            menu_mask: AtomicBool::new(false),
+        }
+    }
+
+    fn reset(&self) {
+        self.vk.store(0, Ordering::Relaxed);
+        self.mods.store(0, Ordering::Relaxed);
+        self.trigger_down.store(false, Ordering::Relaxed);
+        self.menu_mask.store(false, Ordering::Relaxed);
+    }
+}
+
+static MAIN_HOOK: HookState = HookState::new();
+static SCREENSHOT_HOOK: HookState = HookState::new();
+
+#[derive(Clone, Copy)]
+enum HotkeyKind {
+    Selection,
+    Screenshot,
+}
 
 fn parse_hotkey(s: &str) -> Result<(u32, u32), String> {
     let parts: Vec<&str> = s
@@ -689,20 +707,26 @@ fn is_key_down(vk: i32) -> bool {
     unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 }
 }
 
-/// 低层键盘钩子；RegisterHotKey 失败时接管热键。
-unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+/// Low-level keyboard hook fallback shared by both configurable hotkeys.
+unsafe fn hotkey_hook_common(
+    state: &HookState,
+    kind: HotkeyKind,
+    code: i32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     if code >= 0 && lparam.0 != 0 {
         let kb = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
         let vk = kb.vkCode;
         let msg = wparam.0 as u32;
         let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
         let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
-        let target_vk = HOOK_VK.load(Ordering::Relaxed);
-        let want = HOOK_MODS.load(Ordering::Relaxed);
+        let target_vk = state.vk.load(Ordering::Relaxed);
+        let want = state.mods.load(Ordering::Relaxed);
 
         if is_down && vk == target_vk {
             // 吞掉自动重复，只触发一次。
-            if HOOK_TRIGGER_DOWN.load(Ordering::Relaxed) {
+            if state.trigger_down.load(Ordering::Relaxed) {
                 return LRESULT(1);
             }
             let win = is_key_down(0x5B) || is_key_down(0x5C);
@@ -714,40 +738,124 @@ unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: 
                 && shift == ((want & MOD_SHIFT) != 0)
                 && alt == ((want & MOD_ALT) != 0);
             if matched {
-                HOOK_TRIGGER_DOWN.store(true, Ordering::Relaxed);
+                state.trigger_down.store(true, Ordering::Relaxed);
                 if (want & MOD_WIN) != 0 {
-                    HOOK_MENU_MASK.store(true, Ordering::Relaxed);
+                    state.menu_mask.store(true, Ordering::Relaxed);
                 }
                 if let Some(tx) = HOTKEY_TX.get() {
-                    let _ = tx.send(UiEvent::HotkeyPressed);
+                    let _ = tx.send(match kind {
+                        HotkeyKind::Selection => UiEvent::HotkeyPressed,
+                        HotkeyKind::Screenshot => UiEvent::ScreenshotHotkey,
+                    });
                 }
                 return LRESULT(1);
             }
         } else if is_up && vk == target_vk {
-            if HOOK_TRIGGER_DOWN.swap(false, Ordering::Relaxed) {
+            if state.trigger_down.swap(false, Ordering::Relaxed) {
                 return LRESULT(1);
             }
-        } else if is_up && (vk == 0x5B || vk == 0x5C) && HOOK_MENU_MASK.load(Ordering::Relaxed) {
+        } else if is_up && (vk == 0x5B || vk == 0x5C) && state.menu_mask.load(Ordering::Relaxed) {
             // 在放行 Win-up 前注入并释放 Ctrl，避免系统弹出开始菜单。
             unsafe {
                 keybd_event(0xA2, 0, KEYBD_EVENT_FLAGS(0), 0);
                 keybd_event(0xA2, 0, KEYEVENTF_KEYUP, 0);
             }
-            HOOK_MENU_MASK.store(false, Ordering::Relaxed);
+            state.menu_mask.store(false, Ordering::Relaxed);
         }
     }
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
-fn spawn_hotkey_thread(pending: Arc<Mutex<Option<String>>>, tx: mpsc::Sender<UiEvent>) {
+unsafe extern "system" fn selection_hook_proc(
+    code: i32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    unsafe { hotkey_hook_common(&MAIN_HOOK, HotkeyKind::Selection, code, wparam, lparam) }
+}
+
+unsafe extern "system" fn screenshot_hook_proc(
+    code: i32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    unsafe { hotkey_hook_common(&SCREENSHOT_HOOK, HotkeyKind::Screenshot, code, wparam, lparam) }
+}
+
+fn install_hotkey(
+    id: i32,
+    hotkey: &str,
+    hook_state: &'static HookState,
+    hook_proc: windows::Win32::UI::WindowsAndMessaging::HOOKPROC,
+    tx: &mpsc::Sender<UiEvent>,
+    label: &str,
+) -> (Option<(u32, u32)>, Option<HHOOK>) {
+    match parse_hotkey(hotkey) {
+        Ok((mods, vk)) => {
+            let result = unsafe {
+                RegisterHotKey(
+                    None,
+                    id,
+                    HOT_KEY_MODIFIERS(mods | MOD_NOREPEAT),
+                    vk,
+                )
+            };
+            if result.is_ok() {
+                log_line(&format!("RegisterHotKey ok: {label} {hotkey}"));
+                let _ = tx.send(UiEvent::Status(format!("{label}快捷键 {hotkey} 已注册")));
+                return (Some((mods, vk)), None);
+            }
+
+            log_line(&format!(
+                "RegisterHotKey failed for {label} {hotkey}, installing LL hook"
+            ));
+            hook_state.vk.store(vk, Ordering::Relaxed);
+            hook_state.mods.store(mods, Ordering::Relaxed);
+            hook_state.trigger_down.store(false, Ordering::Relaxed);
+            hook_state.menu_mask.store(false, Ordering::Relaxed);
+            let module_handle = unsafe { GetModuleHandleW(None) }
+                .ok()
+                .map(|module| windows::Win32::Foundation::HINSTANCE(module.0));
+            match unsafe {
+                SetWindowsHookExW(WH_KEYBOARD_LL, hook_proc, module_handle, 0)
+            } {
+                Ok(hook) => {
+                    log_line(&format!("LL hook installed for {label} {hotkey}"));
+                    let _ = tx.send(UiEvent::Status(format!(
+                        "{label}快捷键 {hotkey} 被系统占用，已改用键盘钩子接管"
+                    )));
+                    (None, Some(hook))
+                }
+                Err(error) => {
+                    log_line(&format!("LL hook failed for {label} {hotkey}: {error}"));
+                    let _ = tx.send(UiEvent::Status(format!(
+                        "{label}快捷键 {hotkey} 注册失败，键盘钩子也失败：{error}"
+                    )));
+                    (None, None)
+                }
+            }
+        }
+        Err(error) => {
+            let _ = tx.send(UiEvent::Status(format!("{label}快捷键格式错误：{error}")));
+            (None, None)
+        }
+    }
+}
+
+fn spawn_hotkey_thread(
+    pending: Arc<Mutex<Option<(String, String)>>>,
+    tx: mpsc::Sender<UiEvent>,
+) {
     let _ = HOTKEY_TX.set(tx.clone());
     thread::spawn(move || {
         // 钩子线程使用高优先级，避免系统在负载下摘钩。
         unsafe {
             let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
         }
-        let mut registered: Option<(u32, u32)> = None;
-        let mut hook: Option<HHOOK> = None;
+        let mut main_registered: Option<(u32, u32)> = None;
+        let mut main_hook: Option<HHOOK> = None;
+        let mut screenshot_registered: Option<(u32, u32)> = None;
+        let mut screenshot_hook: Option<HHOOK> = None;
         // 每 50ms 唤醒线程检查快捷键变更。
         unsafe {
             SetTimer(None, 1, 50, None);
@@ -758,73 +866,45 @@ fn spawn_hotkey_thread(pending: Arc<Mutex<Option<String>>>, tx: mpsc::Sender<UiE
             if apply_pending {
                 apply_pending = false;
                 let next = pending.lock().unwrap().take();
-                if let Some(hotkey) = next {
-                    if registered.is_some() {
+                if let Some((main_hotkey, screenshot_hotkey)) = next {
+                    if main_registered.is_some() {
                         unsafe {
                             let _ = UnregisterHotKey(None, HOTKEY_ID);
                         }
-                        registered = None;
                     }
-                    if let Some(h) = hook.take() {
+                    if screenshot_registered.is_some() {
+                        unsafe {
+                            let _ = UnregisterHotKey(None, SCREENSHOT_HOTKEY_ID);
+                        }
+                    }
+                    if let Some(h) = main_hook.take() {
                         unsafe {
                             let _ = UnhookWindowsHookEx(h);
                         }
                     }
-                    HOOK_TRIGGER_DOWN.store(false, Ordering::Relaxed);
-                    HOOK_MENU_MASK.store(false, Ordering::Relaxed);
-
-                    match parse_hotkey(&hotkey) {
-                        Ok((mods, vk)) => {
-                            let r = unsafe {
-                                RegisterHotKey(
-                                    None,
-                                    HOTKEY_ID,
-                                    HOT_KEY_MODIFIERS(mods | MOD_NOREPEAT),
-                                    vk,
-                                )
-                            };
-                            if r.is_ok() {
-                                registered = Some((mods, vk));
-                                log_line(&format!("RegisterHotKey ok: {hotkey}"));
-                                let _ = tx.send(UiEvent::Status(format!("快捷键 {hotkey} 已注册")));
-                            } else {
-                                // 注册失败时改用低层键盘钩子。
-                                log_line(&format!(
-                                    "RegisterHotKey failed for {hotkey}, installing LL hook"
-                                ));
-                                HOOK_VK.store(vk, Ordering::Relaxed);
-                                HOOK_MODS.store(mods, Ordering::Relaxed);
-                                let module_handle = unsafe { GetModuleHandleW(None) }.ok();
-                                let h = unsafe {
-                                    SetWindowsHookExW(
-                                        WH_KEYBOARD_LL,
-                                        Some(keyboard_hook_proc),
-                                        module_handle
-                                            .map(|m| windows::Win32::Foundation::HINSTANCE(m.0)),
-                                        0,
-                                    )
-                                };
-                                match h {
-                                    Ok(hook_handle) => {
-                                        hook = Some(hook_handle);
-                                        log_line("LL hook installed");
-                                        let _ = tx.send(UiEvent::Status(format!(
-                                            "快捷键 {hotkey} 被系统占用，已改用键盘钩子接管"
-                                        )));
-                                    }
-                                    Err(e) => {
-                                        log_line(&format!("LL hook failed: {e}"));
-                                        let _ = tx.send(UiEvent::Status(format!(
-                                            "快捷键 {hotkey} 注册失败，键盘钩子也失败：{e}"
-                                        )));
-                                    }
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            let _ = tx.send(UiEvent::Status(format!("快捷键格式错误：{e}")));
+                    if let Some(h) = screenshot_hook.take() {
+                        unsafe {
+                            let _ = UnhookWindowsHookEx(h);
                         }
                     }
+                    MAIN_HOOK.reset();
+                    SCREENSHOT_HOOK.reset();
+                    (main_registered, main_hook) = install_hotkey(
+                        HOTKEY_ID,
+                        &main_hotkey,
+                        &MAIN_HOOK,
+                        Some(selection_hook_proc),
+                        &tx,
+                        "划词",
+                    );
+                    (screenshot_registered, screenshot_hook) = install_hotkey(
+                        SCREENSHOT_HOTKEY_ID,
+                        &screenshot_hotkey,
+                        &SCREENSHOT_HOOK,
+                        Some(screenshot_hook_proc),
+                        &tx,
+                        "截图",
+                    );
                 }
             }
 
@@ -832,13 +912,22 @@ fn spawn_hotkey_thread(pending: Arc<Mutex<Option<String>>>, tx: mpsc::Sender<UiE
             let mut msg: MSG = unsafe { std::mem::zeroed() };
             let ret = unsafe { GetMessageW(&mut msg, None, 0, 0) };
             if ret.0 <= 0 {
+                unsafe {
+                    let _ = UnregisterHotKey(None, HOTKEY_ID);
+                    let _ = UnregisterHotKey(None, SCREENSHOT_HOTKEY_ID);
+                }
                 break;
             }
             match msg.message {
                 WM_TIMER => apply_pending = true,
                 WM_HOTKEY => {
-                    log_line("WM_HOTKEY message");
-                    let _ = tx.send(UiEvent::HotkeyPressed);
+                    if msg.wParam.0 as i32 == SCREENSHOT_HOTKEY_ID {
+                        log_line("WM_HOTKEY message: screenshot");
+                        let _ = tx.send(UiEvent::ScreenshotHotkey);
+                    } else {
+                        log_line("WM_HOTKEY message");
+                        let _ = tx.send(UiEvent::HotkeyPressed);
+                    }
                 }
                 _ => {}
             }
@@ -1252,7 +1341,7 @@ fn capture_current_selection() -> Result<String, String> {
 fn run_ui(cfg: Arc<Mutex<Config>>) -> Result<(), slint::PlatformError> {
     let (tx, rx) = mpsc::channel::<UiEvent>();
     let rx = Rc::new(RefCell::new(rx));
-    let pending_hotkey: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let pending_hotkey: Arc<Mutex<Option<(String, String)>>> = Arc::new(Mutex::new(None));
 
     let ui = MainWindow::new()?;
     let tray = TrayIcon::new()?;
@@ -1260,6 +1349,7 @@ fn run_ui(cfg: Arc<Mutex<Config>>) -> Result<(), slint::PlatformError> {
     {
         let c = cfg.lock().unwrap().clone();
         ui.set_hotkey_text(c.hotkey.clone().into());
+        ui.set_screenshot_hotkey_text(c.screenshot_hotkey.clone().into());
         // 模型名从 GGUF 元数据读取。
         let (model_label, model_info) = sdk::detect_model(&c.local.model);
         ui.set_local_model_label(model_label.clone().into());
@@ -1283,7 +1373,9 @@ fn run_ui(cfg: Arc<Mutex<Config>>) -> Result<(), slint::PlatformError> {
         ui.set_edit_debug(c.debug_mode);
         ui.set_status("就绪".into());
         tray.set_hotkey_text(c.hotkey.clone().into());
-        *pending_hotkey.lock().unwrap() = Some(c.hotkey.clone());
+        tray.set_screenshot_hotkey_text(c.screenshot_hotkey.clone().into());
+        *pending_hotkey.lock().unwrap() =
+            Some((c.hotkey.clone(), c.screenshot_hotkey.clone()));
     }
 
     // ---- 窗口拖动 ----
@@ -1377,65 +1469,6 @@ fn run_ui(cfg: Arc<Mutex<Config>>) -> Result<(), slint::PlatformError> {
         });
     }
 
-    // ---- 复制云端结果 ----
-    {
-        let w = ui.as_weak();
-        let tx = tx.clone();
-        ui.on_copy_cloud(move || {
-            if let Some(ui) = w.upgrade() {
-                let text = ui.get_cloud_text().to_string();
-                if text.trim().is_empty() {
-                    let _ = tx.send(UiEvent::Status("没有可复制的内容".into()));
-                } else {
-                    match copy_to_clipboard(&text) {
-                        Ok(()) => {
-                            let _ = tx.send(UiEvent::Status("已复制".into()));
-                        }
-                        Err(e) => {
-                            let _ = tx.send(UiEvent::Status(format!("复制失败：{e}")));
-                        }
-                    }
-                }
-            }
-        });
-    }
-
-    // ---- 云端翻译 ----
-    {
-        let w = ui.as_weak();
-        let cfg = cfg.clone();
-        let tx = tx.clone();
-        ui.on_cloud_translate(move || {
-            if let Some(ui) = w.upgrade() {
-                if ui.get_cloud_busy() {
-                    let _ = tx.send(UiEvent::Status("云端翻译仍在进行中".into()));
-                    return;
-                }
-                let text = ui.get_selected_text().to_string();
-                if text.trim().is_empty() {
-                    let _ = tx.send(UiEvent::Status("还没有原文可翻译".into()));
-                    return;
-                }
-                ui.set_cloud_busy(true);
-                ui.set_cloud_text("".into());
-                let _ = tx.send(UiEvent::Status("正在调用 DeepSeek…".into()));
-                let cfg = cfg.clone();
-                let tx2 = tx.clone();
-                thread::spawn(move || {
-                    let cloud = { cfg.lock().unwrap().cloud.clone() };
-                    let r = translate_cloud(&cloud, &text);
-                    if let Ok(tr) = &r {
-                        if cfg.lock().unwrap().auto_copy {
-                            let _ = copy_to_clipboard(tr);
-                        }
-                    }
-                    let _ = tx2.send(UiEvent::CloudResult(r));
-                    let _ = tx2.send(UiEvent::CloudBusy(false));
-                });
-            }
-        });
-    }
-
     // ---- 手动翻译（原文框里输入/粘贴后点「翻译」） ----
     {
         let w = ui.as_weak();
@@ -1470,8 +1503,7 @@ fn run_ui(cfg: Arc<Mutex<Config>>) -> Result<(), slint::PlatformError> {
             if let Some(ui) = w.upgrade() {
                 let c = cfg.lock().unwrap().clone();
                 ui.set_edit_hotkey(c.hotkey.clone().into());
-                ui.set_edit_deepseek_key(c.cloud.api_key.clone().into());
-                ui.set_edit_deepseek_model(c.cloud.model.clone().into());
+                ui.set_edit_screenshot_hotkey(c.screenshot_hotkey.clone().into());
                 ui.set_edit_wrap(c.wrap_enabled);
                 ui.set_edit_auto_copy(c.auto_copy);
                 ui.set_edit_follow_system(c.theme == "auto");
@@ -1554,16 +1586,25 @@ fn run_ui(cfg: Arc<Mutex<Config>>) -> Result<(), slint::PlatformError> {
                     hotkey
                 };
                 if let Err(e) = parse_hotkey(&hotkey) {
-                    let _ = tx.send(UiEvent::Status(format!("快捷键格式错误：{e}")));
+                    let _ = tx.send(UiEvent::Status(format!("划词快捷键格式错误：{e}")));
                     return;
                 }
-                let key = ui.get_edit_deepseek_key().trim().to_string();
-                let model = ui.get_edit_deepseek_model().trim().to_string();
-                let model = if model.is_empty() {
-                    default_cloud_model()
+                let screenshot_hotkey = ui.get_edit_screenshot_hotkey().trim().to_string();
+                let screenshot_hotkey = if screenshot_hotkey.is_empty() {
+                    default_screenshot_hotkey()
                 } else {
-                    model
+                    screenshot_hotkey
                 };
+                if let Err(e) = parse_hotkey(&screenshot_hotkey) {
+                    let _ = tx.send(UiEvent::Status(format!("截图快捷键格式错误：{e}")));
+                    return;
+                }
+                if parse_hotkey(&hotkey).ok() == parse_hotkey(&screenshot_hotkey).ok() {
+                    let _ = tx.send(UiEvent::Status(
+                        "划词快捷键和截图快捷键不能相同".into(),
+                    ));
+                    return;
+                }
                 let wrap = ui.get_edit_wrap();
                 let auto_copy = ui.get_edit_auto_copy();
                 let follow = ui.get_edit_follow_system();
@@ -1579,8 +1620,7 @@ fn run_ui(cfg: Arc<Mutex<Config>>) -> Result<(), slint::PlatformError> {
                 {
                     let mut c = cfg.lock().unwrap();
                     c.hotkey = hotkey.clone();
-                    c.cloud.api_key = key;
-                    c.cloud.model = model;
+                    c.screenshot_hotkey = screenshot_hotkey.clone();
                     c.wrap_enabled = wrap;
                     c.auto_copy = auto_copy;
                     c.theme = theme.clone();
@@ -1590,6 +1630,7 @@ fn run_ui(cfg: Arc<Mutex<Config>>) -> Result<(), slint::PlatformError> {
                 }
                 set_debug_logging(debug_mode);
                 ui.set_hotkey_text(hotkey.clone().into());
+                ui.set_screenshot_hotkey_text(screenshot_hotkey.clone().into());
                 ui.set_wrap_enabled(wrap);
                 ui.set_auto_copy(auto_copy);
                 let dark = if theme == "auto" {
@@ -1602,8 +1643,9 @@ fn run_ui(cfg: Arc<Mutex<Config>>) -> Result<(), slint::PlatformError> {
                 ui.set_show_settings(false);
                 if let Some(t) = tray_w.upgrade() {
                     t.set_hotkey_text(hotkey.clone().into());
+                    t.set_screenshot_hotkey_text(screenshot_hotkey.clone().into());
                 }
-                *pending.lock().unwrap() = Some(hotkey);
+                *pending.lock().unwrap() = Some((hotkey, screenshot_hotkey));
                 let _ = tx.send(UiEvent::Status("设置已保存".into()));
             }
         });
@@ -1686,11 +1728,53 @@ fn run_ui(cfg: Arc<Mutex<Config>>) -> Result<(), slint::PlatformError> {
                 }
             }
             let mut got_hotkey = false;
+            let mut got_screenshot = false;
             {
                 let guard = rx.borrow_mut();
                 while let Ok(ev) = guard.try_recv() {
                     match ev {
                         UiEvent::HotkeyPressed => got_hotkey = true,
+                        UiEvent::ScreenshotHotkey => got_screenshot = true,
+                        UiEvent::ScreenshotDone(result, was_visible) => match result {
+                            Ok(Some(text)) => {
+                                log_line(&format!(
+                                    "screenshot OCR completed: {} chars",
+                                    text.chars().count()
+                                ));
+                                ui.set_selected_text(text.clone().into());
+                                ui.set_local_text("".into());
+                                ui.set_local_speed("".into());
+                                ui.set_local_busy(true);
+                                ui.set_local_streaming(false);
+                                pending_scroll = false;
+                                reveal_after_scroll = false;
+                                let _ = tx.send(UiEvent::ShowWindowAtCursor);
+                                let _ = tx.send(UiEvent::Status(
+                                    "截图识别完成，正在翻译…".into(),
+                                ));
+                                let cfg2 = cfg.clone();
+                                let tx2 = tx.clone();
+                                thread::spawn(move || {
+                                    run_local_translation(tx2, cfg2, text);
+                                });
+                            }
+                            Ok(None) => {
+                                log_line("screenshot selection cancelled");
+                                ui.set_local_busy(false);
+                                ui.set_local_streaming(false);
+                                if was_visible {
+                                    let _ = tx.send(UiEvent::ShowWindowAtCursor);
+                                }
+                                let _ = tx.send(UiEvent::Status("已取消截图翻译".into()));
+                            }
+                            Err(error) => {
+                                log_line(&format!("screenshot OCR failed: {error}"));
+                                ui.set_local_busy(false);
+                                ui.set_local_streaming(false);
+                                let _ = tx.send(UiEvent::ShowWindowAtCursor);
+                                let _ = tx.send(UiEvent::Status(error));
+                            }
+                        },
                         UiEvent::ShowWindowAtCursor => {
                             place_window_near_cursor(&ui);
                             show_and_focus(&ui);
@@ -1708,7 +1792,7 @@ fn run_ui(cfg: Arc<Mutex<Config>>) -> Result<(), slint::PlatformError> {
                         }
                         UiEvent::ClickOutside => {
                             // 翻译进行中不因点击外部而隐藏。
-                            let busy = ui.get_local_busy() || ui.get_cloud_busy();
+                            let busy = ui.get_local_busy();
                             if cfg.lock().unwrap().hide_on_click_outside && !busy {
                                 ui.set_show_settings(false);
                                 ui.set_animation_enabled(false);
@@ -1718,7 +1802,7 @@ fn run_ui(cfg: Arc<Mutex<Config>>) -> Result<(), slint::PlatformError> {
                         }
                         UiEvent::SelectedText(t) => ui.set_selected_text(t.into()),
                         UiEvent::DroppedText(text) => {
-                            if ui.get_local_busy() || ui.get_cloud_busy() {
+                            if ui.get_local_busy() {
                                 ui.set_status("翻译仍在进行中，请稍后再拖入文本".into());
                             } else {
                                 let text = text.trim().to_string();
@@ -1732,7 +1816,6 @@ fn run_ui(cfg: Arc<Mutex<Config>>) -> Result<(), slint::PlatformError> {
                                     ui.set_selected_text(text.clone().into());
                                     ui.set_local_text("".into());
                                     ui.set_local_speed("".into());
-                                    ui.set_cloud_text("".into());
                                     ui.set_local_busy(true);
                                     ui.set_local_streaming(false);
                                     pending_scroll = false;
@@ -1786,17 +1869,57 @@ fn run_ui(cfg: Arc<Mutex<Config>>) -> Result<(), slint::PlatformError> {
                             ui.set_local_speed("".into());
                             ui.set_local_streaming(false);
                         }
-                        UiEvent::CloudBusy(b) => ui.set_cloud_busy(b),
-                        UiEvent::CloudResult(Ok(t)) => {
-                            ui.set_cloud_text(t.into());
-                            ui.set_status("云端翻译完成".into());
-                        }
-                        UiEvent::CloudResult(Err(e)) => {
-                            ui.set_cloud_text(e.into());
-                            ui.set_status("云端翻译失败".into());
-                        }
                         UiEvent::Status(s) => ui.set_status(s.into()),
                     }
+                }
+            }
+            if got_screenshot {
+                if ui.get_local_busy() {
+                    log_line("screenshot hotkey ignored while translation is busy");
+                    let _ = tx.send(UiEvent::Status(
+                        "翻译仍在进行中，请稍后再截图翻译".into(),
+                    ));
+                } else {
+                    let was_visible = window_hwnd(ui.window())
+                        .map(|hwnd| unsafe { IsWindowVisible(hwnd).as_bool() })
+                        .unwrap_or(false);
+                    log_line(&format!(
+                        "screenshot hotkey -> hide ui (was_visible={was_visible}) and start capture worker"
+                    ));
+                    let _ = ui.hide();
+                    ui.set_local_busy(true);
+                    ui.set_local_streaming(false);
+                    pending_scroll = false;
+                    reveal_after_scroll = false;
+                    let _ = tx.send(UiEvent::Status("正在选择截图区域…".into()));
+                    let tx2 = tx.clone();
+                    thread::spawn(move || {
+                        // Give DWM time to remove the HyWoA window from the
+                        // captured desktop before taking the screenshot.
+                        thread::sleep(Duration::from_millis(100));
+                        let result = (|| -> Result<Option<String>, String> {
+                            let Some(region) = screenshot::capture_selection()? else {
+                                return Ok(None);
+                            };
+                            let bmp = screenshot::to_bmp(&region);
+                            let payload = ocr::recognize_bmp_in_subprocess(&bmp)?;
+                            let text = payload.text.trim().to_string();
+                            if text.is_empty() {
+                                return Err("截图里没有识别到文字".into());
+                            }
+                            log_line(&format!(
+                                "screenshot OCR ok: chars={} regions={} image={}x{} engine_init_ms={:.0} ocr_ms={:.0}",
+                                text.chars().count(),
+                                payload.regions.len(),
+                                payload.width,
+                                payload.height,
+                                payload.engine_init_ms,
+                                payload.ocr_ms,
+                            ));
+                            Ok(Some(text))
+                        })();
+                        let _ = tx2.send(UiEvent::ScreenshotDone(result, was_visible));
+                    });
                 }
             }
             if got_hotkey {
@@ -1808,7 +1931,6 @@ fn run_ui(cfg: Arc<Mutex<Config>>) -> Result<(), slint::PlatformError> {
                     ui.set_selected_text("".into());
                     ui.set_local_text("".into());
                     ui.set_local_speed("".into());
-                    ui.set_cloud_text("".into());
                     ui.set_local_busy(true);
                     ui.set_local_streaming(false);
                     pending_scroll = false;
@@ -1873,6 +1995,15 @@ fn run_ui(cfg: Arc<Mutex<Config>>) -> Result<(), slint::PlatformError> {
             let _ = tx.send(UiEvent::HotkeyPressed);
         });
     }
+    // 测试用：模拟 Alt+G 截图翻译热键，不经过真实按键注入，但会走完整的
+    // 截图覆盖层、OCR 子进程、弹窗和本地翻译链路。
+    if std::env::var_os("HYWOA_TEST_SCREENSHOT").is_some() {
+        let tx = tx.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(1500));
+            let _ = tx.send(UiEvent::ScreenshotHotkey);
+        });
+    }
     // 测试用：模拟一次文本拖入，验证替换原文与自动翻译链路。
     if let Ok(text) = std::env::var("HYWOA_TEST_DROPPED_TEXT") {
         if !text.trim().is_empty() {
@@ -1888,7 +2019,6 @@ fn run_ui(cfg: Arc<Mutex<Config>>) -> Result<(), slint::PlatformError> {
     if std::env::var_os("HYWOA_TEST_PREVIEW").is_some() {
         ui.set_selected_text("Synthesize information. Subtract limits. Equal infinity.".into());
         ui.set_local_text("汇聚信息。减去限制。等于无限。".into());
-        ui.set_cloud_text("信息合成。消减边界。归于无限。".into());
         // Preview fixture: do not fabricate a token rate.  The real local
         // translation path fills local_speed from the measured runtime.
         ui.set_local_speed("".into());
@@ -1901,8 +2031,7 @@ fn run_ui(cfg: Arc<Mutex<Config>>) -> Result<(), slint::PlatformError> {
     if std::env::var_os("HYWOA_TEST_SETTINGS").is_some() {
         let c = cfg.lock().unwrap().clone();
         ui.set_edit_hotkey(c.hotkey.clone().into());
-        ui.set_edit_deepseek_key(c.cloud.api_key.clone().into());
-        ui.set_edit_deepseek_model(c.cloud.model.clone().into());
+        ui.set_edit_screenshot_hotkey(c.screenshot_hotkey.clone().into());
         ui.set_edit_wrap(c.wrap_enabled);
         ui.set_edit_auto_copy(c.auto_copy);
         ui.set_edit_follow_system(c.theme == "auto");
@@ -1918,6 +2047,12 @@ fn run_ui(cfg: Arc<Mutex<Config>>) -> Result<(), slint::PlatformError> {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    // Same-exe OCR subprocess.  It must exit before any UAC, single-instance,
+    // broker, or Slint initialization happens.
+    if ocr::is_worker_invocation() {
+        std::process::exit(ocr::run_worker());
+    }
+
     // The visible UI runs at medium integrity so Windows lets other ordinary
     // programs drop text into it.  The elevated process that started it stays
     // alive as a capture broker.
