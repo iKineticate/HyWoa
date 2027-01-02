@@ -18,23 +18,22 @@ HyWoA 是一款 Windows 11 ARM64 划词翻译工具。在任意程序里选中�
 - **选中即译**：划词全局热键默认 `Alt+F`，可在设置中修改。
 - **截图翻译**：截图全局热键默认 `Alt+G`，可在设置中修改；框选屏幕区域后，内置 PP-OCRv6 small 识别文字并自动填入原文框，再开始本地翻译。OCR 在 `hywoa.exe` 的临时子进程中运行，识别完成后退出，不常驻占用内存。
 - **拖拽文本即译**：把其他程序中选中的文字直接拖进主窗口，会替换原文框内容并自动开始本地翻译。
-- **桌面体验**：托盘、置顶、自动换行、译后自动复制、浅/深色主题、点击窗口外隐藏。
 
 ### 怎么使用
 
 1. **获取运行包**
    - 从 GitHub Releases 下载运行包（或使用作者提供的运行包），解压后应包含 `hywoa.exe` 和 `sdk\`。
-- 普通用户不需要安装 Rust。
    - 如果 Releases 里暂时没有，可按下方「开发使用」自行构建。
 
 2. **下载并放入模型**
    - 推荐使用 Q4_K_M 量化：
 
-     | 模型 | 大小 | 推荐内存 |
+     | 模型 | 文件大小 | 电脑运行内存（RAM） |
      | --- | --- | --- |
-     | `Hy-MT3-7B-Q4_K_M.gguf` | 5.15 GB（4.79 GiB） | 32 GB |
-     | `Hy-MT3-1.8B-Q4_K_M.gguf` | 1.35 GB | 16 GB |
+     | `Hy-MT3-7B-Q4_K_M.gguf` | 约 5.15 GB | 32 GB |
+     | `Hy-MT3-1.8B-Q4_K_M.gguf` | 约 1.35 GB | 16 GB |
 
+   - 推荐内存是指电脑的运行内存（RAM）。
    - 7B 质量更好，1.8B 更快、占用更低。
    - 下载：7B [直链](https://huggingface.co/tencent/Hy-MT3-7B-GGUF/resolve/main/Hy-MT3-7B-Q4_K_M.gguf) 或 [国内镜像](https://hf-mirror.com/tencent/Hy-MT3-7B-GGUF/resolve/main/Hy-MT3-7B-Q4_K_M.gguf)；1.8B [直链](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/main/Hy-MT3-1.8B-Q4_K_M.gguf) 或 [国内镜像](https://hf-mirror.com/tencent/Hy-MT3-1.8B-GGUF/resolve/main/Hy-MT3-1.8B-Q4_K_M.gguf)
    - 把 `.gguf` 放到运行目录的 `models\`；目录不存在就新建。
@@ -42,14 +41,10 @@ HyWoA 是一款 Windows 11 ARM64 划词翻译工具。在任意程序里选中�
    - 模型不随仓库提供，也不提交到 Git。
 
 3. **运行**
-   - 双击 `hywoa.exe`。启动时会通过 UAC 请求一次管理员权限，用来拉起管理员后台；后台负责读取其他程序中的选中文字，普通权限的界面进程负责显示和接收拖拽。若取消 UAC，程序仍会以普通权限启动界面，但读取管理员程序选区需要重新启动并允许 UAC。
+   - 双击 `hywoa.exe`，启动时会弹出管理员权限（UAC）窗口，点击“是”即可。
    - 在任意程序中选中文字，按 `Alt+F`，翻译窗口会出现在鼠标旁并使用 NPU 本地翻译。
    - 按截图快捷键（默认 `Alt+G`），拖动鼠标框选要翻译的屏幕区域，松开后会自动识别文字、弹出翻译窗口并开始本地翻译；按 `Esc` 或鼠标右键取消。划词和截图快捷键可在设置中分别修改，但不能相同。
    - 也可以把选中的一段文字直接拖进主窗口：原文框会被替换，并自动开始本地翻译。
-   - 界面进程必须是普通权限：Windows 的 UIPI 会阻止普通程序向管理员窗口拖入文本，UIAccess 也不能解除 OLE 拖放的这个限制。把界面和选中文字读取拆开后，可以直接把文字拖进主窗口，同时 `Alt+F` 仍由管理员后台读取管理员程序的选区。
-- 管理员后台不会显示窗口，只接受本机同一用户的命名管道请求；界面进程使用去掉管理员组、禁用特权的普通权限令牌。
-- 左键点击托盘图标可以显示主窗口；在右上角「设置」里可以修改划词/截图热键、开启 DEBUG 等。
-- 托盘菜单可以显示窗口或退出程序。
 
 ### 截图翻译怎么工作
 
@@ -89,8 +84,6 @@ HyWoA 是一款 Windows 11 ARM64 划词翻译工具。在任意程序里选中�
 
 脚本会把 exe 和 `sdk\` 同步到输出目录。当前 profile 没有 `models\` 时，会尝试从另一个 profile 硬链接；两边都没有只会警告，不会报错或自动下载。
 
-图标资源：`assets/logo.png` 用于窗口与托盘图标，`assets/logo.ico` 用于 exe 的多尺寸图标资源；更换软件图标时请同时更新这两个文件。构建脚本通过 `embed_resource` 直接编译 `assets/hywoa.rc`，不再自动生成 ICO。
-
 注意：
 
 - 直接 `cargo build --release` 只生成 `target\release\hywoa.exe`，不会更新 `target\release\hywoa\`。
@@ -129,11 +122,11 @@ LICENSE
 
 ### 依赖
 
-Slint、windows-rs、on-selected-text、arboard、ureq、serde，详见 `Cargo.toml`。
+Slint、windows-rs、on-selected-text、arboard、ureq、serde，以及 OCR 使用的 `paddleocr_rs_onnx` 和 `ort`（ONNX Runtime），详见 `Cargo.toml`。
 
 ## 致谢
 
-感谢 [腾讯混元翻译模型 Hy-MT3](https://huggingface.co/collections/tencent/hy-mt3) 和 [GenieX](https://github.com/qualcomm/GenieX) 提供的模型与本地 NPU 推理支持。
+感谢 [百度 PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) 提供的 PP-OCRv6 OCR 模型与开源支持，感谢 [腾讯混元翻译模型 Hy-MT3](https://huggingface.co/collections/tencent/hy-mt3) 和 [GenieX](https://github.com/qualcomm/GenieX) 提供的模型与本地 NPU 推理支持。
 
 ## License
 
